@@ -31,7 +31,7 @@ CI runs the same lint and tests on every pull request.
 
 ## Task specs
 
-- One spec per task, in `docs/tasks/NN-<name>.md`. When Superpowers brainstorming writes a spec, save it there (a copy in `docs/superpowers/specs/` is fine).
+- One spec per task, in `docs/tasks/NN-<name>.md`. When Superpowers brainstorming writes a spec, save it there, not in `docs/superpowers/specs/`. Plans from writing-plans go next to it as `docs/tasks/NN-<name>-plan.md`.
 - Every acceptance criterion names the command that checks it.
 
 ## Ownership
