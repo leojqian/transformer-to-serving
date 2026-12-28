@@ -1,0 +1,42 @@
+# Transformer-to-Serving
+
+## Goal
+
+Train a small GPT-style transformer from scratch, then build the system that serves it: a paged KV cache, a custom Triton attention kernel, and quantized, tiered KV memory. The work has four stages (train, inference engine, Triton kernel, quantized and tiered KV), and each one ships a working, benchmarked result on its own. The full plan is in `docs/spec.md`.
+
+## Layout
+
+| Path | Holds |
+| --- | --- |
+| `src/t2s/` | The package |
+| `tests/` | pytest tests |
+| `bench/` | Benchmarks |
+| `docs/spec.md` | Project spec |
+| `docs/design/` | One short design doc per stage component, written before code |
+| `docs/tasks/` | Task specs |
+| `notes/CURRENT.md` | Where things stand and the next step |
+| `notes/throughput-log.md` | One row per task: time spent and defects |
+| `notes/learning/` | Learning notes |
+| `results/runs.tsv` | One line per experiment run |
+
+## Commands
+
+```bash
+uv sync                # install, including dev tools
+uv run pytest          # tests
+uv run ruff check .    # lint
+```
+
+CI runs the same lint and tests on every pull request.
+
+## Ownership
+
+- Leo writes `src/t2s/model.py` and `src/t2s/train.py`, and later the KV cache, scheduler and kernel. Agents never edit them, by any tool or shell command; they write tests against them. A hook in `.claude/settings.json` blocks Edit and Write on `model.py` and `train.py`.
+- `docs/spec.md` wins on any conflict.
+- Shared knowledge: `~/projects/knowledge/INDEX.md`. Read the relevant file before research or design work.
+
+## Delivery
+
+- Deliver every change on a branch with a pull request, then stop. Leo merges.
+- Never merge a pull request or push to `main` unless Leo says so.
+- Report a check as passed only if it ran in this session, and name the command.
