@@ -221,3 +221,26 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- Project-specific ---
+# Data and model files (too big for git)
+data/
+*.bin
+checkpoints/
+*.pt
+*.safetensors
+
+# Raw experiment output (keep results/runs.tsv tracked)
+results/raw/
+
+# Experiment trackers
+wandb/
+runs/
+
+# Agent worktrees and local settings
+.claude/worktrees/
+.claude/settings.local.json
+
+# Secrets and OS files
+.env
+.DS_Store
