@@ -29,6 +29,11 @@ uv run ruff check .    # lint
 
 CI runs the same lint and tests on every pull request.
 
+## Task specs
+
+- One spec per task, in `docs/tasks/NN-<name>.md`. When Superpowers brainstorming writes a spec, save it there (a copy in `docs/superpowers/specs/` is fine).
+- Every acceptance criterion names the command that checks it.
+
 ## Ownership
 
 - Leo writes `src/t2s/model.py` and `src/t2s/train.py`, and later the KV cache, scheduler and kernel. Agents never edit them, by any tool or shell command; they write tests against them. A hook in `.claude/settings.json` blocks Edit and Write on `model.py` and `train.py`.
