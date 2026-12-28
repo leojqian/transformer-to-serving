@@ -244,3 +244,4 @@ runs/
 # Secrets and OS files
 .env
 .DS_Store
+.serena/
