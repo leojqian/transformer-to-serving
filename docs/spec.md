@@ -26,7 +26,7 @@ These are starting defaults, chosen so each stage fits free or cheap hardware. C
 - **Model:** decoder-only GPT, 6 layers, 6 heads, model width 384, context length 256 (about 10M parameters plus embeddings).
 - **Data:** character-level Tiny Shakespeare first to debug the loop, then TinyStories with a GPT-2 BPE tokenizer (tiktoken).
 - **Training:** AdamW, learning-rate warmup then cosine decay, gradient clipping, mixed precision on GPU.
-- **Rule:** write every line yourself. Use nanoGPT only to check your work, not to copy.
+- **Rule:** write the model and training code yourself (`model.py`, `train.py`); agents build data, eval, tests and plumbing. Use nanoGPT only to check your work, not to copy.
 - **Output:** a saved checkpoint in a simple format that stage 2 loads directly.
 
 ### Stage 2: inference engine

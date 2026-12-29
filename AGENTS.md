@@ -45,3 +45,4 @@ CI runs the same lint and tests on every pull request.
 - Deliver every change on a branch with a pull request, then stop. Leo merges.
 - Never merge a pull request or push to `main` unless Leo says so.
 - Report a check as passed only if it ran in this session, and name the command.
+- The PR body shows the commands run and their output: red then green for new tests, plus each acceptance criterion's check.
