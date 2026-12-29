@@ -29,6 +29,8 @@ uv run ruff check .    # lint
 
 CI runs the same lint and tests on every pull request.
 
+Start each session by reading `notes/CURRENT.md` and running these checks. If the baseline is red, fix it before new work.
+
 ## Task specs
 
 - One spec per task, in `docs/tasks/NN-<name>.md`. When Superpowers brainstorming writes a spec, save it there, not in `docs/superpowers/specs/`. Plans from writing-plans go next to it as `docs/tasks/NN-<name>-plan.md`.
