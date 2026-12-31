@@ -2,7 +2,7 @@
 
 Dec 31, 2026 · Independent check of `docs/spec.md` and `docs/novelty.md`, as asked in `notes/handoff-plan-validation.md`
 
-**Overall verdict: proceed with changes.** No source found does either unclaimed piece in full, the models and tools exist as described, and memory pressure is easy to create on a 24 GB card. Three things need to change before stage 3 is designed. First, the novelty claim is too wide: quantized CPU offload, and choosing compression level and tier together, are both already published. Second, on the planned 4090 + L4 pair, link arithmetic says reloading a block beats recomputing it on *both* cards, so the offload-vs-recompute flip would probably not appear. Third, once int4 offload is an option, recompute cannot win on link time on any GPU checked, so the interesting boundary is precision against accuracy, not offload against recompute. Stages 0–2 can start as planned; their fixes are small.
+**Overall verdict: proceed with changes.** No source found does either unclaimed piece in full, the models and tools exist as described, and memory pressure is easy to create on a 24 GB card. Three things need to change. First, the novelty claim is too wide: quantized CPU offload, and choosing compression level and tier together, are both already published. Second, the decision map needs a different axis. For a single block, link time alone favors reloading over recomputing on both a 4090 and an L4; a flip appears once each reload pays a fixed cost, and then as a different break-even *run length* on each GPU. That cost is unmeasured and decides the result, so measure it before building the policy. Third, stage 1 is under-budgeted (about 45–60 h, not 30–35) and its nano-vllm parity check won't work as written. Stage 0 can start as planned.
 
 **How this was checked.** Labels: **Fact** = read in the linked source or run here; **Inference** = reasoning from facts; **Opinion** = judgement. I read the deciding passages of Downshift, Allotrope, EfficientAgent and the Stony Brook report in the PDFs. Three subagents checked the rest, and I re-checked their most consequential findings (marked †) in the source. Nothing was run on an NVIDIA GPU.
 
@@ -64,10 +64,10 @@ Verdicts: confirmed, wrong, or unverifiable; "wrong in part" means the row mixes
 | Qwen3-0.6B, same architecture | confirmed | Same layers, KV heads and head dim, so **identical KV size per token**. Hidden 1024, so head dim ≠ hidden/heads | [config](https://huggingface.co/Qwen/Qwen3-0.6B/raw/main/config.json) |
 | `CachePolicy`, `SecondaryTierManager`, `OffloadingSpec` in v0.35.0, loaded by module path | confirmed | Marked experimental. LRU and ARC are the built-ins | [docs](https://docs.vllm.ai/en/v0.35.0/features/kv_offloading_usage/) |
 | They cannot control in-place quantization | confirmed | KV dtype is engine-wide, with skipped layers the only exception. No hook found in source | [v0.35.0](https://github.com/vllm-project/vllm/tree/v0.35.0/vllm/v1/kv_offload) |
-| They cannot control recompute | **wrong** † | A custom spec supplies the manager; a lookup miss ends the hit and the rest is recomputed. So it can choose a cut point (load the head, recompute the tail), not arbitrary blocks | [scheduler.py](https://github.com/vllm-project/vllm/blob/v0.35.0/vllm/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py) |
+| They cannot control recompute | **wrong** † | A custom spec supplies the manager; a lookup miss ends the hit and the rest is recomputed. So it can choose a cut point (load the head, recompute the tail), not arbitrary blocks. The tail is the expensive part to recompute, so this is the less useful direction | [scheduler.py](https://github.com/vllm-project/vllm/blob/v0.35.0/vllm/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py) |
 | Possibly an int4 host tier in the port | confirmed as possible (inference from the interfaces) | Needs a custom worker and buffers, and must expand to the engine's dtype on load | [v0.35.0](https://github.com/vllm-project/vllm/tree/v0.35.0/vllm/v1/kv_offload) |
 | v0.35.0 as the version to pin | confirmed, but not latest | v0.36.0 came out Dec 25 and changed the offload base classes † | [releases](https://github.com/vllm-project/vllm/releases) |
-| *(missing from the spec)* vLLM already has int4 and int8 KV kernels in Triton | **omission** † | `int4_per_token_head.py`, 1,200 lines, dequantizes inside paged attention. One dtype per engine, no per-block tag | [source](https://github.com/vllm-project/vllm/blob/v0.35.0/vllm/v1/attention/ops/int4_per_token_head.py) |
+| *(missing from the spec)* vLLM already has int4 and int8 KV kernels in Triton | **omission** † | `int4_per_token_head.py`, 1,200 lines, dequantizes inside paged attention. One dtype per engine, no per-block tag. It rotates K, V and the query (Hadamard) before packing, so its int4 format cannot simply be mixed with FP16 or int8 blocks in one attention call | [source](https://github.com/vllm-project/vllm/blob/v0.35.0/vllm/v1/attention/ops/int4_per_token_head.py) |
 | vLLM dropped V100 | confirmed | Needs compute capability 7.5 or higher | [install docs](https://docs.vllm.ai/en/latest/getting_started/installation/gpu.html) |
 | T4 support unconfirmed | **wrong** | T4 is listed as supported, but slow. Avoiding Kaggle/Colab is still right | [install docs](https://docs.vllm.ai/en/latest/getting_started/installation/gpu.html) |
 | About 21% of vLLM PRs merge | **wrong** † | PRs opened Dec 31 2025 – Dec 30 2026: 16,129 merged, 11,163 closed unmerged, 10,797 open. 42% of opened, 59% of decided. A first-timer's rate is likely lower and could not be measured | [GitHub search](https://github.com/vllm-project/vllm/pulls) (API counts) |
@@ -120,7 +120,7 @@ What is still open (**inference** from the above) is all of these in one online 
 
 ## Feasibility
 
-Everything numeric here comes from `uv run python scripts/kv_budget.py`, which is arithmetic on published specs. Its assumptions (40% of peak FLOPS for prefill, 80% of link rate, 90% of VRAM usable) are constants at the top of the file.
+The memory and timing numbers here come from `uv run python scripts/kv_budget.py`, which is arithmetic on published specs. Its main assumptions (40% of peak FLOPS for prefill, 80% of link rate, 90% of VRAM usable) are constants at the top of the file.
 
 ### Memory
 
@@ -146,16 +146,38 @@ Microseconds. Recompute is a block's share of a large prefill batch.
 
 ### Is the flip plausible?
 
-All **inference** from the script, to be tested by the stage 3 microbenchmarks:
+Yes, but as a break-even run length, and only if fixed costs are real. All **inference** from the script, to be tested by the stage 3 microbenchmarks.
 
-1. **Not on 4090 + L4.** To tie with an FP16 reload on 0.6B at position 0, its best case, recompute needs 117% of peak FLOPS on a 4090 and 319% on an L4. The L4's FLOPS basis is ambiguous; using its page's higher figure gives about 160%, which changes nothing.
-2. **An A100 is marginal, an H100 is plausible.** The tie is at 62% of peak on an A100 and 39% on an H100, and only for early tokens. By 8K both exceed 100%.
-3. **Against int4 reload, recompute never wins on link time.** The tie is above 100% everywhere (147% on an H100 at best). Recompute then matters only when no host copy exists, host memory is full, int4 is too inaccurate, or the link is slow or busy.
-4. **0.6B is the right model, not a compromise.** Both models carry the same KV, but 1.7B costs about 3× more to recompute. Moving up in size moves *away* from the flip.
-5. **Recompute cannot be a single-block action.** One pass reads all the weights, so an isolated block costs at least 874 µs on a 4090 against 73 µs to reload. It also needs every earlier block present. The unit has to be a contiguous run, joined to a prefill batch.
-6. **The model leaves out fixed costs, and those can create a flip.** Downshift measured recompute winning at 1K tokens (98 vs 145 ms) and losing at 32K. So measure break-even *run length* per GPU.
+**On link time alone, mostly no.** This is the share of peak FLOPS recompute needs to tie with a reload, for 0.6B at position 0, its best case. About 30–60% is plausible in practice.
 
-Settings that should show a flip: 0.6B on a 4090 vs an **H100**; short runs near the start of the context; and link speed as a controlled axis. On a 4090 recompute starts to win below about 8.6 GB/s against FP16 and 2.3 GB/s against int4, which a narrow or contended link can reach.
+| GPU | vs FP16 reload | vs int4 reload |
+| --- | --- | --- |
+| L4 | 319% | 1,202% |
+| RTX 4090 | 117% | 441% |
+| A100 80GB | 62% | 234% |
+| H100 SXM | 39% | 147% |
+
+- By 8K every figure is above 100%.
+- These assume a host copy already exists. If the copy-out is also charged to the action, halve them: the 4090 then ties at about 58% against FP16, but int4 still needs 73% on an H100 and more elsewhere.
+- The L4's FLOPS basis is ambiguous. Its page's higher figure would halve its row.
+
+**With a fixed cost per reload, yes, on every pair.** This is the longest run from position 0, in tokens, that is faster to recompute than to reload:
+
+| Fixed cost | L4 | RTX 4090 | A100 80GB | H100 SXM |
+| --- | --- | --- | --- | --- |
+| 5 ms, FP16 / int4 | 144 / 128 | 512 / 384 | 1,328 / 752 | 4,224 / 2,208 |
+| 50 ms, FP16 / int4 | 1,312 / 1,216 | 3,392 / 2,896 | 6,128 / 4,848 | 13,216 / 10,624 |
+| 145 ms, FP16 / int4 | 3,104 / 2,944 | 6,944 / 6,288 | 11,264 / 9,760 | 22,448 / 19,728 |
+
+145 ms is Downshift's measured offload stall, from a larger model on a busy vLLM engine. Leo's engine could be far lower, so the right row is unknown until measured. Recompute has fixed costs too, which the script leaves out.
+
+What follows:
+
+1. **4090 + L4 can show a flip**, for runs between the two break-even lengths. An H100 widens that window a lot.
+2. **int4 offload matters less as fixed cost grows.** At 145 ms it moves the 4090's break-even by under 10%. At 5 ms it moves the H100's by about half.
+3. **Recompute cannot be a single-block action.** One pass reads all the weights, so an isolated block costs at least 874 µs on a 4090 against 73 µs of link time to reload. It also needs every earlier block present. The unit has to be a contiguous run.
+4. **0.6B is the right model for early tokens.** Both models carry the same KV, but 1.7B costs 3.2× more to recompute at position 0, 1.7× at 8K and 1.2× at 32K. A bigger model moves away from the flip.
+5. **Link speed is a useful controlled axis.** For 0.6B on a 4090, recompute wins on link time below 8.6 GB/s against FP16 and 2.3 GB/s against int4 at position 0; at 8K those drop to 2.7 and 0.7.
 
 ### Hours
 
@@ -163,7 +185,7 @@ The stage table sums to 125–155 hours and the timeline to 132–161, consisten
 
 - **Stage 0, 10–15 h:** realistic if the porting traps below are known in advance.
 - **Stage 1, 30–35 h:** tight. nano-vllm is only 1,385 lines, but size understates scheduler debugging. The author of yalm [reported](https://news.ycombinator.com/item?id=42417857) about three full-time weeks, roughly 120 h, for one engine with its write-up. Expect 45–60 h.
-- **Stage 2, 20–25 h:** realistic for int8 if built from vLLM's Triton kernels; int4 with per-block tags is the part likely to overrun.
+- **Stage 2, 20–25 h:** realistic for int8 if built from vLLM's Triton kernels. Mixing int4 in per block is likely to overrun, because vLLM's int4 format uses a rotation the others don't.
 - **Stage 3, 35–45 h:** the least realistic. It has five actions, about eight baselines (two or three reimplemented), an ILP oracle, accuracy runs and two GPUs. Expect 60–80 h, or cut baselines.
 
 At 8–10 h a week, Jan 15 – May 21 gives about 145–180 h, against roughly 165–215 h on these estimates (all five stages plus 20 h of write-ups). The fixed cut order will probably be needed.
@@ -187,7 +209,7 @@ At 8–10 h a week, Jan 15 – May 21 gives about 145–180 h, against roughly 1
 
 | Item | Problem |
 | --- | --- |
-| Second GPU "L4 or A100" | Same nominal PCIe Gen 4 link as the 4090; the map would vary compute only, and mostly on one side of the flip |
+| Second GPU "L4 or A100" | Usable, but both share the 4090's nominal PCIe Gen 4 link, so the map varies compute, not the link |
 | Weka trace at 32K | Doesn't fit these models |
 | nano-vllm parity | Block size 256 vs 16, no greedy mode, no latency metrics; needs matched settings and a custom harness |
 | "Start from Triton's fused-attention tutorial" | Contiguous tensors and half backward pass; no paging |
@@ -199,14 +221,14 @@ At 8–10 h a week, Jan 15 – May 21 gives about 145–180 h, against roughly 1
 
 For Leo to decide; nothing in `docs/` was edited. In order of importance:
 
-1. **Second GPU class: H100 instead of "L4 or A100".** Keep an L4 only as a cheap third point. At $2.69–4.39 an hour on [Runpod](https://www.runpod.io/pricing), 15 hours is about $40–66, inside the budget. Add link speed as a controlled axis.
-2. **Put a go/no-go before stage 3.** Spend 3–5 hours on microbenchmarks first: reload and recompute time by run length on both GPUs, and int4 KL and GSM8K damage on 0.6B. If int4 is accurate enough, it dominates and the map is about precision; if not, FP16 offload vs recompute is the story.
+1. **Put a go/no-go before stage 3.** Spend 3–5 hours on microbenchmarks first: the fixed cost and time of reload and recompute by run length, and int4 KL and GSM8K damage on 0.6B. They decide which rows of the tables above are real.
+2. **Change the unit from "per block" to "per contiguous run of blocks"** for recompute, add a fixed cost per action and the copy-out to the cost model, and make run length the map's main axis. Consider splitting one run between reload and recompute, which the Stony Brook report argues for.
 3. **Narrow the claim** to the one-decision wording under Novelty. Add AdaptCache and EvicPress as closest prior work, and AdaptCache's utility as a baseline. Drop "reversible precision".
-4. **Change the unit from "per block" to "per contiguous run of blocks"** for recompute, with a fixed cost per action in the cost model. Consider splitting one run between reload and recompute, which the Stony Brook report argues for.
+4. **GPUs: 4090 + L4 as the base pair, plus an H100 as a third point.** Drop the A100: it sits between the others. At $2.69–4.39 an hour on [Runpod](https://www.runpod.io/pricing), 15 H100 hours cost about $40–66, inside the budget. Add link speed as a controlled axis.
 5. **Correct "already measured on six GPUs"** to "measured on two, simulated on six".
-6. **Stage 2:** start from vLLM's Triton int4/int8 kernels and use them as baselines. The new part is the per-block precision tag.
-7. **Stage 4:** say a custom `OffloadingSpec` can choose a load/recompute cut point. Choose v0.35.0 or v0.36.0 when the port starts, not now.
+6. **Stage 2:** start from vLLM's Triton int4/int8 kernels and use them as baselines. The new part is mixing precisions per block, so first decide on an int4 format without the rotation, or handle rotated and plain blocks separately. In-place int8→int4 demotion depends on the same choice.
+7. **Stage 4:** say a custom `OffloadingSpec` can choose a load/recompute cut point, but only load-the-head, recompute-the-tail. Port offload placement first; recompute may rarely win there. Choose v0.35.0 or v0.36.0 when the port starts, not now.
 8. **Benchmarks:** make synthetic multi-turn chat primary and drop the Weka trace at 32K.
 9. **Upstream:** replace "21% merge, about a month" with 42% of opened and 59% of decided; pick a new issue in February.
-10. **Hours:** raise stages 1 and 3, or cut stage 3 to four baselines: vLLM recompute, vLLM offload, a quantize-only ladder, and an AdaptCache-style utility.
+10. **Hours:** raise stage 1 to 45–60 h, and define nano-vllm parity with matched block size and sampling. Raise stage 3, or cut it to four baselines: vLLM recompute, vLLM offload, a quantize-only ladder, and an AdaptCache-style utility.
 11. **`docs/novelty.md`:** fix the Downshift, Allotrope, ElasticKV, Penelope, Stint, ReKV and survey rows, and replace "Not yet checked" with the table above plus FlexKV.

@@ -82,6 +82,17 @@ def kv_pool(gpu: GPU, model: Model) -> float:
     return (gpu.vram_gib * MEM_FRACTION - RUNTIME_GIB) * 2**30 - 2 * model.params
 
 
+def break_even(gpu: GPU, model: Model, fmt: str, fixed: float) -> int:
+    """Longest run starting at position 0 for which recompute beats a reload."""
+    n = 0
+    while n < 40_960:
+        n += BLOCK
+        recompute = n * model.flops(n // 2) / (gpu.flops * 0.4)  # mean position is n / 2
+        if recompute > fixed + n * kv_bytes(fmt) / (gpu.pcie * PCIE_EFF):
+            return n - BLOCK
+    return n
+
+
 def main() -> None:
     print("1. KV per token (identical for both models)")
     for fmt in BITS:
@@ -113,7 +124,9 @@ def main() -> None:
             )
 
     print("\n4. Share of peak FLOPS that recompute must reach to tie with a CPU reload")
-    print("   Above 100% = recompute cannot win on time. Compare with 30-60% as a plausible range.")
+    print("   Above 100% = recompute cannot win on link time. Plausible in practice: 30-60%.")
+    print("   Assumes the host copy exists. If the block must also be copied out first, and that")
+    print("   copy is charged to the action, halve every figure.")
     print(f"   {'':22}{'FP16 reload':^24}{'int4 reload':^24}")
     print(f"   {'GPU':10}{'model':12}" + f"{'pos 0':>8}{'8K':>8}{'32K':>8}" * 2)
     for gpu in GPUS:
@@ -125,12 +138,25 @@ def main() -> None:
             print(f"   {gpu.name:10}{m.name:12}{row}")
 
     print("\n5. What separates GPU classes, and the link speed (GB/s) below which recompute wins")
-    print("   Qwen3-0.6B at position 0, recompute at 40% of peak: its best case.")
-    print(f"   {'GPU':10}{'FLOPS/PCIe byte':>16}{'link GB/s':>11}{'vs FP16':>9}{'vs int4':>9}")
+    print("   Qwen3-0.6B, recompute at 40% of peak, reload only.")
+    print(f"   {'':37}{'position 0':^18}{'position 8K':^18}")
+    print(f"   {'GPU':10}{'FLOPS/PCIe byte':>16}{'link GB/s':>11}" + f"{'vs FP16':>9}{'vs int4':>9}" * 2)
     for gpu in GPUS:
-        tokens = gpu.flops * 0.4 / MODELS[0].flops(0)
-        ties = "".join(f"{tokens * kv_bytes(f) / 1e9:9.1f}" for f in ("FP16", "int4"))
+        ties = "".join(
+            f"{gpu.flops * 0.4 / MODELS[0].flops(p) * kv_bytes(f) / 1e9:9.1f}"
+            for p in (0, 8192)
+            for f in ("FP16", "int4")
+        )
         print(f"   {gpu.name:10}{gpu.flops / gpu.pcie:16,.0f}{gpu.pcie * PCIE_EFF / 1e9:11.1f}{ties}")
+
+    print("\n6. Longest run from position 0 (tokens) that is faster to recompute than to reload,")
+    print("   when each reload also pays a fixed cost. Qwen3-0.6B, recompute at 40% of peak.")
+    print("   145 ms is Downshift's measured offload stall (Qwen3-8B, RTX PRO 6000, busy engine).")
+    print(f"   {'GPU':10}{'fixed ms':>9}{'vs FP16':>9}{'vs int4':>9}")
+    for gpu in GPUS:
+        for fixed in (0.005, 0.050, 0.145):
+            runs = "".join(f"{break_even(gpu, MODELS[0], f, fixed):9,}" for f in ("FP16", "int4"))
+            print(f"   {gpu.name:10}{fixed * 1e3:9.0f}{runs}")
 
 
 if __name__ == "__main__":
