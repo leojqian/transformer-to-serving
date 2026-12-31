@@ -8,11 +8,13 @@ Source for this re-scope: the "Transformer to Serving standout rescope" research
 
 ## What is and isn't new
 
-- **Closest prior work: Downshift** (arXiv 2612.18060, Dec 11, 2026). It already does online, accuracy-calibrated in-place KV quantization (INT8 → INT4 → K4V2, damage as KL to BF16), with offload and recompute only as fallbacks. So "a cost model over int8/int4 with an accuracy term" is **not** a new claim. Every write-up cites Downshift and positions this work as extending it.
-- **Still unclaimed in the papers checked:**
-  1. Quantized CPU offload (int4 in pinned host memory) chosen per block by a cost model, alongside in-place quantization and recompute.
-  2. A **decision-flip map**: how the best action changes across GPU classes. Prior work shows hardware flipping one pairwise choice at a time (EfficientAgent for offload vs recompute, Downshift for bit-width), not the joint map.
-- **Not yet checked** (do this in February, before writing any novelty sentence): KVServe, MORI, TripleKV, MonoKV, ElasticKV, TokenFlow, CacheOPT, and Allotrope's full text.
+Full check: `docs/novelty.md` (about 20 systems, Dec 31, 2026).
+
+- **Closest prior work: Downshift** (arXiv 2612.18060, Dec 11, 2026). It already does online, accuracy-calibrated in-place KV quantization (INT8 → INT4 → K4V2, damage as KL to BF16), with offload and recompute only as fallbacks. So "a cost model over int8/int4 with an accuracy term" is **not** new. Allotrope (2612.14202, Dec 2026) is the closest platform and names pairing precision with offload as its future work. Every write-up cites both.
+- **Unclaimed:** int4 CPU offload chosen per block alongside in-place quantization and recompute, with one cost model that includes an accuracy term.
+- **Narrowed:** the cross-GPU map. The lossless offload-vs-recompute flip across GPUs is already measured on six GPUs (Stony Brook, FSL-26-02), so the map is new only over the full action space with precision and accuracy, e.g. where int4 offload beats FP16 offload because PCIe is the bottleneck.
+- **Unclaimed stretch:** precision weighted by how many requests share a prefix.
+- **Still to check:** MonoKV (not found), two papers seen only as titles, SGLang HiCache and LMCache docs, non-arXiv venues.
 - The hiring value doesn't depend on winning the novelty race. A clean, honest measurement study still shows the skills inference postings ask for.
 
 ## Stages
@@ -64,13 +66,13 @@ Starting defaults; change them once real numbers come in.
 
 - **Actions per block:** keep FP16 on GPU; quantize in place to int8 or int4; offload to CPU as FP16 or int4; drop and recompute.
 - **Cost model:** calibrated per GPU from microbenchmarks (PCIe bandwidth, recompute cost by position, kernel cost by precision) plus an accuracy term from a per-layer damage table (KL to FP16, following Downshift).
-- **Baselines:** vLLM default preempt-and-recompute; vLLM native offload (LRU, ARC); LMCache; static FP8/INT8 KV; a Downshift-style quantize-only ladder; an EfficientAgent/InferCept-style offload-vs-recompute policy; an offline ILP oracle as the upper bound.
+- **Baselines:** vLLM default preempt-and-recompute; vLLM native offload (LRU, ARC); LMCache; static FP8/INT8 KV; a Downshift-style quantize-only ladder; a TokenFlow/EfficientAgent-style online offload-vs-recompute rule; an offline ILP oracle as the upper bound. Reproduce the Stony Brook reload-vs-recompute crossing on our GPUs as the lossless special case of the map.
 - **Key ablation:** calibrate on GPU A, deploy on GPU B.
 - **Stretch:** fan-out extension that weights shared-prefix blocks by reference count, so hot shared prefixes are never quantized.
 
 ### Stage 4: vLLM port and upstream PR
 
-- vLLM's plugin points (`CachePolicy`, `SecondaryTierManager`, `OffloadingSpec`, v0.35.0) load by module path with no fork, but they cover only the CPU tier, not in-place quantization or recompute. Port the cost-aware CPU-tier subset, possibly with an int4 host tier. Pin one vLLM version (the API changes often).
+- vLLM's plugin points (`CachePolicy`, `SecondaryTierManager`, `OffloadingSpec`, v0.35.0) load by module path with no fork, but they cover only the CPU tier, not in-place quantization or recompute. Port the cost-aware CPU-tier subset, possibly with an int4 host tier. Allotrope (on vLLM/SGLang) may supply the in-place quantization actions. Pin one vLLM version (the API changes often).
 - **Upstream ladder:** claim a `bench` or `[KV Offload]` beginner issue in February → a `[KV Offload]` bug → the policy itself. Expect slow review (about 21% of vLLM PRs merge, about a month to close).
 
 ## Benchmark protocol
@@ -112,7 +114,7 @@ One paragraph per paper: the problem, what it assumes, one open question.
 - **Stage 0:** "Attention Is All You Need"; the GPT-2 paper; RoFormer (RoPE); GQA (Ainslie et al.); the Qwen3 technical report; nanoGPT and "Let's build GPT" as a check.
 - **Stage 1:** vLLM / PagedAttention (SOSP 2023); Orca (OSDI 2022); Sarathi-Serve (OSDI 2024); the nano-vllm and Mini-SGLang code.
 - **Stage 2:** FlashAttention and FlashAttention-2; KIVI; the Triton tutorials (matmul, fused attention).
-- **Stage 3:** Downshift (2612.18060); EfficientAgent (2609.33762); InferCept; Penelope (2611.00391); ARKV (2603.08727); TierKV (2609.21172); SpeCache; CacheGen; survey 2607.08057 (open problem C5, cited as motivation only); Singh's Aqua.
+- **Stage 3:** Downshift (2612.18060); Allotrope (2612.14202); TokenFlow (EuroSys '26); the Stony Brook KV-cache report (FSL-26-02); KVTuner (ICML 2025); EfficientAgent (2609.33762); InferCept; Penelope (2611.00391); ARKV (2603.08727); TierKV (2609.21172); SpeCache; CacheGen; survey 2607.08057 (open problem C5, cited as motivation only); Singh's Aqua.
 
 ## Timeline
 
@@ -143,7 +145,7 @@ Leo writes the hard parts; agents handle everything around them. The model, atte
 
 | Risk | What to do |
 | --- | --- |
-| The space is closing fast (Downshift and Allotrope both appeared in Dec 2026) | Literature check in February; post early; arXiv preprint as the defense against being scooped |
+| The space is closing fast (Downshift and Allotrope both appeared in Dec 2026; Allotrope names offload as its next step) | Re-run the novelty check in February (`docs/novelty.md`); post early; arXiv preprint as the defense against being scooped |
 | Small models may not show the effect | Use 32K contexts and high concurrency to create memory pressure; report the negative regime honestly |
 | Spring classes and the summer internship cut hours | Follow the fixed cut order; never cut the baseline, protocol or write-ups |
 | vLLM API churn breaks the port | Pin one vLLM version |
