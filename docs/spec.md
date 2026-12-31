@@ -1,106 +1,156 @@
 # Transformer-to-Serving Project Plan
 
-Nov 8, 2026 · @Leo Qian
+Nov 8, 2026 · re-scoped Dec 31, 2026 · @Leo Qian
 
-Train a small GPT-style transformer from scratch, then build the system that serves it: a paged KV cache, a custom Triton attention kernel, and quantized, tiered KV memory. Each stage ships a working, benchmarked result on its own.
+The project answers one measured question: **on a given GPU, should a KV-cache block stay in FP16, be quantized in place, be offloaded to CPU (FP16 or int4), or be dropped and recomputed?** Everything else exists to make that answer credible. A hand-written model becomes the engine's model file. The engine is the testbed, and a mixed-precision Triton kernel makes quantized blocks cheap to use. A five-action policy, measured on two GPU classes, is the centerpiece.
+
+Source for this re-scope: the "Transformer to Serving standout rescope" research report (Dec 31, 2026). It builds on the "hiring signal" report from the day before.
+
+## What is and isn't new
+
+- **Closest prior work: Downshift** (arXiv 2612.18060, Dec 11, 2026). It already does online, accuracy-calibrated in-place KV quantization (INT8 → INT4 → K4V2, damage as KL to BF16), with offload and recompute only as fallbacks. So "a cost model over int8/int4 with an accuracy term" is **not** a new claim. Every write-up cites Downshift and positions this work as extending it.
+- **Still unclaimed in the papers checked:**
+  1. Quantized CPU offload (int4 in pinned host memory) chosen per block by a cost model, alongside in-place quantization and recompute.
+  2. A **decision-flip map**: how the best action changes across GPU classes. Prior work shows hardware flipping one pairwise choice at a time (EfficientAgent for offload vs recompute, Downshift for bit-width), not the joint map.
+- **Not yet checked** (do this in February, before writing any novelty sentence): KVServe, MORI, TripleKV, MonoKV, ElasticKV, TokenFlow, CacheOPT, and Allotrope's full text.
+- The hiring value doesn't depend on winning the novelty race. A clean, honest measurement study still shows the skills inference postings ask for.
 
 ## Stages
 
-Four stages, each a finished, benchmarked result. Stopping after any stage still leaves a complete piece of work.
+| Stage | Hours (est.) | Leo writes | Agents build | Done when |
+| --- | --- | --- | --- | --- |
+| 0. Learning core: bigram → small GPT in Qwen3 architecture → load Qwen3-0.6B weights | 10–15 (hard cap) | Model, attention, sampling | Data loader, training-loop harness, HF parity test | Greedy decoding matches Hugging Face token for token on Qwen3-0.6B |
+| 1. Engine: KV cache, paged blocks, continuous batching, prefix caching | 30–35 | Block manager, scheduler | Trace replay, benchmark harness, CI | Within a stated % of nano-vllm and vLLM on the same GPU and trace |
+| 2. Mixed-precision paged decode kernel in Triton (FP16/int8/int4 per block, dequant fused) | 20–25 | Kernel | Correctness fuzzing, microbenchmarks | Matches PyTorch within tolerance; reported as % of memory-bandwidth roofline, compared with PyTorch and FlashInfer (no claim to beat FlashInfer) |
+| 3. Five-action policy with a calibrated cost model: keep / Q8 / Q4 / CPU-FP16 or CPU-Q4 / recompute | 35–45 | Cost model, policy, damage table | Microbenchmarks per GPU, sweep runner, plots | Beats single-action baselines on two GPU classes; decision-flip map published |
+| 4. vLLM port of the CPU-tier subset + upstream PR | 10–15 in spring | Policy port | Bench configs | One vLLM PR open in February; plugin released by September |
+| Write-ups (3 posts) | ~20 | All prose and analysis | Figures | Published worklog series |
 
-| Stage | What you build | Runs on | Done when |
-| --- | --- | --- | --- |
-| 1. Train a transformer | GPT-style decoder (\~10–20M parameters), tokenizer, training loop | Mac (MPS) to debug; free Colab or Kaggle GPU for full runs | Validation loss plateaus and generated text is coherent |
-| 2. Inference engine | KV cache, paged block table, continuous-batching scheduler | Mac for correctness; free GPU for benchmarks | Output matches naive generation token for token; throughput measured against a naive loop and Hugging Face `generate` |
-| 3. Triton attention kernel | Decode-time attention over the paged KV cache | NVIDIA GPU only (free T4, rented for final numbers) | Matches PyTorch attention within tolerance; faster than PyTorch at long contexts |
-| 4. Quantized, tiered KV | int8/int4 KV blocks, CPU offload tier, cost-model policy | Mac for logic; rented GPU for benchmarks | Adaptive policy beats each single strategy on at least one workload; results written up |
+**Cut:** speculative decoding. Revisit only as "speculative decoding × tiered KV", which a survey names as unmeasured.
 
-Stretch, once stage 2 works: speculative decoding, using a smaller stage 1 model as the draft.
+**Cut order if hours run short** (fixed now): vLLM port (defer to September) → fan-out extension → second GPU class → int4 (keep int8) → kernel tuning (keep a correct fused kernel). Stage 0 never grows past 15 hours.
+
+**Never cut:** the vLLM/nano-vllm baseline, the repeated-run benchmark protocol, and the write-ups.
 
 ## Stage specs
 
-These are starting defaults, chosen so each stage fits free or cheap hardware. Change them once you see real numbers.
+Starting defaults; change them once real numbers come in.
 
-### Stage 1: train a transformer
+### Stage 0: learning core (Mac only, no rented GPU)
 
-- **Model:** decoder-only GPT, 6 layers, 6 heads, model width 384, context length 256 (about 10M parameters plus embeddings).
-- **Data:** character-level Tiny Shakespeare first to debug the loop, then TinyStories with a GPT-2 BPE tokenizer (tiktoken).
-- **Training:** AdamW, learning-rate warmup then cosine decay, gradient clipping, mixed precision on GPU.
-- **Rule:** write the model and training code yourself (`model.py`, `train.py`); agents build data, eval, tests and plumbing. Use nanoGPT only to check your work, not to copy.
-- **Output:** a saved checkpoint in a simple format that stage 2 loads directly.
+- **Bigram first** on character-level Tiny Shakespeare, against the existing `t2s.data` / `t2s.eval` contract: `model(x)` takes int64 `(B, T)` and returns logits `(B, T, vocab_size)`.
+- **Small GPT in the Qwen3/Llama architecture:** RoPE, grouped-query attention, RMSNorm, SwiGLU. Train briefly on the toy corpus to check the loop learns. No long runs, no custom tokenizer, no scaling studies.
+- **Load Qwen3-0.6B weights into the same code** and check greedy decoding against Hugging Face `transformers`. From then on, this file is the model the engine serves. Qwen3-1.7B (Apache-2.0, 28 layers, 8 KV heads, 32K context) is the second model for stage 3.
+- **Rule:** write the model and training code yourself (`model.py`, `train.py`); agents build data, eval, tests and plumbing. Use nanoGPT and the HF implementation only to check your work, not to copy.
+- **Why a 10M model can't carry the research:** its KV cache is tiny and recompute is nearly free, so policy results need Qwen3-0.6B/1.7B.
 
-### Stage 2: inference engine
+### Stage 1: engine at parity
 
-- **Naive first:** a generation loop with a contiguous KV cache, so you have a correct baseline.
-- **Paged KV cache:** fixed blocks of 16 tokens, a per-request block table, and a free-block list.
-- **Scheduler:** continuous batching; admit new requests only when enough free blocks exist; when memory runs out, preempt the newest request and recompute it later.
-- **Sampling:** greedy, temperature, and top-p.
-- **Workload generator:** synthetic requests with varied prompt and output lengths, including bursts and shared prefixes.
-- **Metrics:** time to first token, time per output token, throughput (tokens/s), and peak memory.
+- **Naive first:** a generation loop with a contiguous KV cache as the correctness baseline.
+- **Paged KV cache:** fixed blocks of 16 tokens, a per-request block table, a free-block list, and prefix caching (shared-prefix blocks with reference counts).
+- **Scheduler:** continuous batching; admit only when enough free blocks exist; preempt the newest request and recompute it later when memory runs out (this is the "recompute" baseline for stage 3).
+- **Sampling:** greedy, temperature, top-p.
+- **Baselines:** nano-vllm and vLLM (pinned commit) on the same GPU and trace.
+- **Metrics:** p50/p99 TTFT, TPOT and ITL, throughput, goodput at a stated SLO, peak memory.
 
-### Stage 3: Triton attention kernel
+### Stage 2: mixed-precision paged decode kernel
 
-- **Start from** Triton's fused-attention tutorial, then write a decode-only kernel that reads keys and values through the block table.
-- **Correctness:** compare against PyTorch `scaled_dot_product_attention` across batch sizes and context lengths; aim for differences within about 1e-2 in fp16.
-- **Benchmark:** sweep context length from 512 to 8K tokens and plot latency against PyTorch.
+- Start from Triton's fused-attention tutorial, then write a decode-only kernel that reads K/V through the block table.
+- Each block carries a precision tag (FP16, int8, int4) with per-block scales; dequantization happens inside attention, so an int4 block reloaded from CPU is used directly without expanding it to FP16 first.
+- **Correctness:** fuzz against PyTorch `scaled_dot_product_attention` across batch sizes, context lengths and precision mixes; about 1e-2 tolerance in fp16.
+- **Benchmark:** sweep context 512 to 32K; report % of memory-bandwidth roofline. Triton trails state-of-the-art kernels, so the claim is "correct, fused, X% of roofline", never "fastest".
 
-### Stage 4: quantized, tiered KV
+### Stage 3: five-action policy (the centerpiece)
 
-- **Quantization:** int8 per block with one scale per block, then int4. Measure the quality impact on validation loss.
-- **CPU tier:** pinned host memory with asynchronous copies, prefetching blocks for the requests scheduled next.
-- **Policy:** the keep / quantize / offload / recompute cost model from your [KV-cache research plan](https://claude.ai/code/artifact/8a67831f-97d6-487f-b439-4e7cebf6a81f).
+- **Actions per block:** keep FP16 on GPU; quantize in place to int8 or int4; offload to CPU as FP16 or int4; drop and recompute.
+- **Cost model:** calibrated per GPU from microbenchmarks (PCIe bandwidth, recompute cost by position, kernel cost by precision) plus an accuracy term from a per-layer damage table (KL to FP16, following Downshift).
+- **Baselines:** vLLM default preempt-and-recompute; vLLM native offload (LRU, ARC); LMCache; static FP8/INT8 KV; a Downshift-style quantize-only ladder; an EfficientAgent/InferCept-style offload-vs-recompute policy; an offline ILP oracle as the upper bound.
+- **Key ablation:** calibrate on GPU A, deploy on GPU B.
+- **Stretch:** fan-out extension that weights shared-prefix blocks by reference count, so hot shared prefixes are never quantized.
 
-## Workflow
+### Stage 4: vLLM port and upstream PR
 
-You write the hard parts; agents handle everything around them. The model, the attention math, the scheduler logic and the kernel are where the learning is, so those stay yours. Tests, benchmarks, plumbing and review are where agents save time.
+- vLLM's plugin points (`CachePolicy`, `SecondaryTierManager`, `OffloadingSpec`, v0.35.0) load by module path with no fork, but they cover only the CPU tier, not in-place quantization or recompute. Port the cost-aware CPU-tier subset, possibly with an int4 host tier. Pin one vLLM version (the API changes often).
+- **Upstream ladder:** claim a `bench` or `[KV Offload]` beginner issue in February → a `[KV Offload]` bug → the policy itself. Expect slow review (about 21% of vLLM PRs merge, about a month to close).
 
-- **CLAUDE.md:** project goal, repo layout, coding conventions, and a rule that agents never edit the model or kernel files without asking.
-- **Design docs:** one short doc per stage component, written before code. Agents read them; the reviewer checks against them.
-- **Skills:** a `benchmark` skill that runs a fixed workload and appends results to a log, and a `design-doc` skill with your template.
-- **Subagents:** a test writer, a benchmark runner, and a reviewer that compares each change to its design doc.
-- **Git worktrees:** run independent pieces in parallel, such as kernel work in one tree while tests run in another, in separate tmux panes.
-- **Hooks:** run the test suite before every commit.
-- **Experiment log:** one line per run with date, config, result and what you learned. This becomes the source for your write-up.
+## Benchmark protocol
+
+Strict enough that reviewers can't pick it apart.
+
+- Pin vLLM commit, driver, CUDA version; record PCIe generation and width (`nvidia-smi -q`) on every box.
+- Replay multi-turn or agentic traces with prefix reuse (SemiAnalysis Weka trace through AIPerf, or synthetic multi-turn chat). Add a **no-reuse ShareGPT control** to show where the policy can't help.
+- Sweep concurrency past the point where GPU KV memory runs out.
+- Reset caches between runs (repeated runs hit the prefix cache and inflate throughput).
+- At least 3 repeats with confidence intervals.
+- Accuracy alongside speed: LongBench and RULER at 8K–32K, GSM8K, KL to FP16.
+
+## Deliverables
+
+- **Repo** with a one-command benchmark and a pinned hardware spec.
+- **Three posts:** (1) from bigram to a paged engine at nano-vllm parity; (2) the kernel worklog; (3) "When should a KV block be quantized, offloaded or recomputed?" Each includes a short "how this was built" section: the specs, and the decisions that were Leo's rather than the agents'.
+- **One vLLM PR**, started in February.
+- **arXiv preprint** by fall 2027, plus a NeurIPS 2027 workshop submission. Co-authorship on a group paper (ASPLOS/EuroSys/MLSys 2028) if this becomes supervised research.
+- **Launch:** results table at the top of the post, X thread, HN, GPU MODE Discord, direct emails to specific engineers.
 
 ## Compute and budget
 
-Most of the work runs free; paid GPU time is only for final benchmarks, roughly tens of dollars in total.
+About **$150–350 for the whole spring** (estimate). Modal's free $30 a month covers part of it.
 
-| Where | Used for | Cost |
-| --- | --- | --- |
-| Your Mac (PyTorch MPS) | Stage 1 debugging, all engine and policy logic, unit tests | Free |
-| Colab or Kaggle free GPU (T4) | Stage 1 full training runs, first kernel tests, early benchmarks | Free, with session and weekly limits |
-| Rented GPU (A10 or A100 on Modal, RunPod or Lambda) | Final stage 3 and 4 benchmarks | Rough estimate: tens of dollars; check current rates |
+| Where | Used for |
+| --- | --- |
+| Mac (PyTorch MPS) | Stage 0; engine and policy logic; unit tests |
+| RTX 4090 (Vast.ai about $0.43/hr, Runpod about $0.89/hr) | Development GPU for stages 1–3 |
+| L4 or A100 (Runpod/Modal about $0.69–0.74/hr for L4; Vast.ai about $0.65/hr for A100) | Second GPU class for the decision-flip map |
+| H100 (a few hours) | Reproducing headline numbers on the models vLLM's blogs use |
 
-Triton kernels need an NVIDIA GPU, so stage 3 can't run on the Mac. Before paying, ask whether Cornell or a host lab can give you GPU access.
+Avoid Kaggle and Colab for this: vLLM dropped V100 support and T4 support is unconfirmed. Ask Cornell or a host lab for GPU access before renting.
 
 ## Reading list
 
-Read each paper alongside its stage, and write one paragraph per paper: the problem it solves, what it assumes, and one question it leaves open.
+One paragraph per paper: the problem, what it assumes, one open question.
 
-- **Stage 1:** "Attention Is All You Need" (Vaswani et al.); the GPT-2 paper (Radford et al.); Karpathy's nanoGPT repo and "Let's build GPT" video, as a check on your own code.
-- **Stage 2:** vLLM / PagedAttention (Kwon et al., SOSP 2023); Orca, the paper behind continuous batching (Yu et al., OSDI 2022); Sarathi-Serve, on scheduling prefill and decode together (Agrawal et al., OSDI 2024).
-- **Stage 3:** FlashAttention (Dao et al.) and FlashAttention-2 (Dao); the official Triton tutorials, especially matrix multiplication and fused attention.
-- **Stage 4:** KIVI, on 2-bit KV cache quantization; FlexGen, on offloading for inference; De Sa's ScaleSearch, Lin's DAK and Singh's Aqua, the papers you cited in your outreach emails.
+- **Stage 0:** "Attention Is All You Need"; the GPT-2 paper; RoFormer (RoPE); GQA (Ainslie et al.); the Qwen3 technical report; nanoGPT and "Let's build GPT" as a check.
+- **Stage 1:** vLLM / PagedAttention (SOSP 2023); Orca (OSDI 2022); Sarathi-Serve (OSDI 2024); the nano-vllm and Mini-SGLang code.
+- **Stage 2:** FlashAttention and FlashAttention-2; KIVI; the Triton tutorials (matmul, fused attention).
+- **Stage 3:** Downshift (2612.18060); EfficientAgent (2609.33762); InferCept; Penelope (2611.00391); ARKV (2603.08727); TierKV (2609.21172); SpeCache; CacheGen; survey 2607.08057 (open problem C5, cited as motivation only); Singh's Aqua.
 
 ## Timeline
 
-Stage 1 targeted for late January 2027; stages 2 to 4 follow per the roadmap (Revision 6): stage 2 in February, stage 3 starting in March, stage 4 later.
+Assumes about 8–10 hours a week in spring; the plan totals about 130–160 hours before summer. It fits at 8–10 hours a week and fails at 5–6, which is why the cut order above is fixed.
 
-These dates are targets, not deadlines. If the semester or the summer internship leaves less time, stages 3 and 4 slide later, and stopping after stage 2 still leaves a complete project.
+| Window | Hours | Work | Exit artifact |
+| --- | --- | --- | --- |
+| Dec 31 – Jan 14 | ~0–3 | Meta AI-native coding round comes first. Bigram only as a short break. Email Prof. Singh to book a late-January meeting | Interview done; meeting booked |
+| Jan 15 – ~Jan 25 | 12–18 | Stage 0: small GPT in Qwen3 architecture; load Qwen3-0.6B; HF parity. Meet Singh; decide on Tunix; set up CS 4999 if applicable | Parity test passing; mentor decision |
+| Late Jan – Feb 28 | 35–40 | Stage 1 engine and benchmark harness; first numbers vs nano-vllm and vLLM on a 4090. Claim a vLLM beginner issue. Literature check of the eight unread papers | Engine at stated parity; PR open; novelty memo |
+| March | 30–35 | Stage 2 kernel (int8, then int4); roofline %. Post 1 | Kernel benchmark; post 1 live |
+| April | 35–40 | Stage 3: microbenchmarks on two GPU classes; policy; baselines; agentic trace replay; accuracy table | Policy vs baselines; first flip map |
+| May 1 – ~May 21 | 20–25 | Ablations (cross-GPU calibration), negative regime. Posts 2 and 3. Workshop draft only if a mentor is in and results hold | Posts 2–3; one-command benchmark |
+| Summer 2027 | ≤2/week | Internship first; answer issues; PR review continues | — |
+| Sep 1 – Oct 31 | 6–8/week | vLLM plugin release; arXiv preprint; NeurIPS workshop submission; group paper if in a lab; CRA nomination with a faculty letter | Preprint; plugin; nomination |
+
+These are targets, not deadlines. If a mentor collaboration starts, its deadlines replace the post schedule rather than adding to it.
+
+## Workflow
+
+Leo writes the hard parts; agents handle everything around them. The model, attention math, scheduler, kernel, cost model and policy stay his. Tests, benchmarks, harnesses, plumbing and review go to agents. The AI-native loop (spec → plan → agent build → fresh review → close-out) runs every task; see `AGENTS.md` and `docs/tasks/`.
+
+- **Specs:** one per task in `docs/tasks/NN-<name>.md`; every acceptance criterion names the command that checks it.
+- **Ownership:** a hook blocks agents from editing `model.py` and `train.py`; extend it to the scheduler, kernel and policy files as they appear.
+- **Experiment log:** one line per run with date, config, hardware, result and what was learned. It is the source for the posts.
 
 ## Risks and open questions
 
 | Risk | What to do |
 | --- | --- |
-| Spring classes and the summer 2027 Amazon internship cut your weekly hours | Plan on 10–12 hours a week over winter break and fewer during the semester and the internship; push the later stages back rather than rushing them |
-| Scope grows faster than you can build | Every stage ships on its own; stopping after stage 2 is still a complete project |
-| Free GPU limits slow stage 1 or stage 3 | Keep models small; ask Cornell or a lab for GPU access; rent only for final numbers |
-| Agents end up writing the hard parts | Keep the CLAUDE.md rule: the model, attention math, scheduler and kernel are yours |
-| Stage 4 turns out not to be new research | It's still a strong portfolio piece; a host lab can point you to the open question |
+| The space is closing fast (Downshift and Allotrope both appeared in Dec 2026) | Literature check in February; post early; arXiv preprint as the defense against being scooped |
+| Small models may not show the effect | Use 32K contexts and high concurrency to create memory pressure; report the negative regime honestly |
+| Spring classes and the summer internship cut hours | Follow the fixed cut order; never cut the baseline, protocol or write-ups |
+| vLLM API churn breaks the port | Pin one vLLM version |
+| Agents end up writing the hard parts | Ownership hook; each post's "how this was built" section shows which decisions were Leo's |
 
 **Open questions:**
 
-- Settled: Amazon is a summer 2027 internship, not a January co-op, so spring hours depend on classes.
-- Prof. Singh replied and proposed the Tunix caching project. If it goes ahead, should stage 4 shift toward it?
-- Can you get GPU access through Cornell before renting?
+- Prof. Singh proposed the Tunix caching project; undecided until the late-January meeting. If Leo takes it, stages 0–2 stay the personal learning and hiring track and stage 3 is reframed around rollout caching (the cost model and policy carry over; the Triton kernel and CUDA measurements don't). If not, stage 3 is the pitch to Singh or another ML-infra mentor as it stands.
+- Can Cornell or a host lab provide GPU access before renting?
+- CapacityBench stays a separate paper either way.
