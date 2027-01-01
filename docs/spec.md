@@ -2,7 +2,7 @@
 
 Nov 8, 2026 · re-scoped Dec 31, 2026 · updated from the plan validation Jan 1, 2027 · @Leo Qian
 
-The project answers one measured question: **on a given GPU, should a run of KV-cache blocks stay in FP16, be quantized in place, be offloaded to CPU (FP16 or int4), or be dropped and recomputed?** Everything else exists to make that answer credible. A hand-written model becomes the engine's model file. The engine is the testbed, and a mixed-precision Triton kernel makes quantized blocks cheap to use. A five-action policy, measured on two GPU classes, is the centerpiece.
+The project answers one measured question: **on a given GPU, should a KV-cache block stay in FP16, be quantized in place, be offloaded to CPU (FP16 or int4), or be dropped and recomputed?** Everything else exists to make that answer credible. A hand-written model becomes the engine's model file. The engine is the testbed, and a mixed-precision Triton kernel makes quantized blocks cheap to use. A five-action policy, measured on two GPU classes, is the centerpiece.
 
 Source for this re-scope: the "Transformer to Serving standout rescope" research report (Dec 31, 2026). It builds on the "hiring signal" report from the day before. Corrected against an independent check, `notes/plan-validation.md`, which holds the sources and arithmetic for the figures below.
 
@@ -10,7 +10,7 @@ Source for this re-scope: the "Transformer to Serving standout rescope" research
 
 Full check: `docs/novelty.md` (Dec 31, 2026, corrected from the validation).
 
-**The claim:** one online decision, per block (per contiguous run for recompute) and covering running requests, that chooses among in-place quantization, FP16 *or* int4 CPU offload, and recompute priced explicitly, under one cost model with an accuracy term; plus a measured map of how that choice changes across GPU classes. No work found does all of this. The pieces are not new on their own.
+**The claim:** one online decision, per block (per contiguous run for recompute) and covering running requests, that chooses among in-place quantization, FP16 *or* int4 CPU offload, and recompute priced explicitly, under one cost model with an accuracy term; plus a measured map of how that choice changes across GPU classes. No work found does all of this, which is an inference from the papers checked. The pieces are not new on their own.
 
 - **Closest prior work: AdaptCache** ([2509.00105](https://arxiv.org/pdf/2509.00105)) **and EvicPress** ([2512.14946](https://arxiv.org/pdf/2512.14946)). Both already choose compression and storage tier together from one utility with a quality term. AdaptCache lacks in-place GPU quantization, recompute as a costed action, and per-block choice. EvicPress tests only token dropping. A reviewer could call this project an AdaptCache extension, so cite it first and use an AdaptCache-style utility as a baseline.
 - **Downshift** ([2612.18060](https://arxiv.org/pdf/2612.18060), Dec 11, 2026) already does online, accuracy-calibrated in-place KV quantization (INT8 → INT4 → K4V2, damage as KL to BF16). Its host tier also holds INT4 pages, but at whatever precision they already had, not as a separate choice.
@@ -29,7 +29,7 @@ Full check: `docs/novelty.md` (Dec 31, 2026, corrected from the validation).
 | 1. Engine: KV cache, paged blocks, continuous batching, prefix caching | 45–60 | Block manager, scheduler | Trace replay, benchmark harness, CI | Within a stated % of nano-vllm and vLLM on the same GPU and trace, with matched settings |
 | 2. Mixed-precision paged decode kernel in Triton (FP16/int8/int4 per block, dequant fused) | 20–25 | Kernel | Correctness fuzzing, microbenchmarks | Matches PyTorch within tolerance; reported as % of memory-bandwidth roofline, compared with PyTorch, FlashInfer and vLLM's Triton int8/int4 kernels (no claim to beat FlashInfer) |
 | 3. Five-action policy with a calibrated cost model: keep / Q8 / Q4 / CPU-FP16 or CPU-Q4 / recompute | 45–50 | Cost model, policy, damage table | Microbenchmarks per GPU, sweep runner, plots | Beats single-action baselines on two GPU classes; decision-flip map published |
-| 4. Upstream vLLM PR in spring; vLLM port of the CPU-tier subset in September | 5 in spring (port: 10–15 in September) | Policy port | Bench configs | One vLLM PR open in February; plugin released by September |
+| 4. Upstream vLLM PR in spring; vLLM port of the CPU-tier subset in September | 5 in spring (port: 10–15 in September) | Upstream fix, policy port | Bench configs | One vLLM PR open in February; plugin released by September |
 | Write-ups (3 posts) | 20 | All prose and analysis | Figures | Published worklog series |
 | **Total before summer** | **148–180** | | | |
 
@@ -62,24 +62,25 @@ Starting defaults; change them once real numbers come in.
 
 ### Go/no-go gate: before stage 3, right after stage 0
 
-Spend 3–5 hours of Leo's time on standalone microbenchmarks before building toward the policy. Two unmeasured numbers decide whether it is worth building. `scripts/kv_budget.py` predicts that on link time alone, reloading one block beats recomputing it on both a 4090 and an L4. The choice flips only if each reload also pays a fixed cost, and then at a different run length on each GPU.
+Spend 3–5 hours of Leo's time on standalone microbenchmarks before building toward the policy. Two unmeasured numbers decide whether it is worth building. `scripts/kv_budget.py` predicts that on link time alone, reloading one block beats recomputing it on both a 4090 and an L4. The choice flips if each reload also pays a fixed cost, and then at a different run length on each GPU. Charging the copy-out to CPU also moves the balance toward recompute.
 
-**Measure** (Qwen3-0.6B, RTX 4090 and L4, at least 3 repeats):
+**Measure** (Qwen3-0.6B):
 
-- Fixed cost and time of reload and of recompute, by run length.
-- Accuracy damage of int4 and int8 KV: KL to FP16, and all 1,319 GSM8K test questions.
+- Fixed cost and time of reload and of recompute, by run length, on an RTX 4090 and an L4, with at least 3 repeats.
+- Accuracy damage of int4 and int8 KV: KL to FP16, and accuracy on all 1,319 GSM8K test questions. Use the same prompts and greedy decoding for every format, compare question by question with FP16, and report a confidence interval.
+- Test the int4 formats stage 2 will choose between, with and without rotation, and record which ones pass. If stage 2 ends up with a different format, run Test B again on it.
 
 **Decision rule** (fixed before running):
 
 - **Test A, costs.** Break-even length is the longest run from position 0 that is faster to recompute than to reload in FP16. Pass if it is at least 256 tokens on the 4090 **and** differs by at least 2× between the 4090 and the L4.
-- **Test B, accuracy.** Pass if int4 loses at most 3 GSM8K points against FP16. KL is reported but does not decide.
+- **Test B, accuracy.** Pass if at least one int4 format loses at most 3 GSM8K points against FP16. KL is reported but does not decide.
 
 | Result | Decision |
 | --- | --- |
 | A and B pass | **Go:** build stage 3 as written |
 | A passes, B fails, int8 loses at most 1 point | **Change:** use int8 wherever the plan says int4 |
 | A passes, B fails, int8 loses more than 1 point | **Stop** |
-| A fails, B passes | **Change:** build the policy, but make the map about precision and link speed, with the H100 as the second GPU |
+| A fails, B passes | **Change:** build the policy, but make the map about precision and link speed, with the H100 as the second GPU (so it can no longer be cut) |
 | A and B fail | **Stop** |
 
 **Stop** means no policy: publish the measured costs as a negative result and put the hours into the engine and kernel.
@@ -108,7 +109,7 @@ Standalone reload costs are a best case, because a busy engine adds scheduling d
 ### Stage 3: five-action policy (the centerpiece)
 
 - **Actions:** keep FP16 on GPU; quantize in place to int8 or int4; offload to CPU as FP16 or int4; drop and recompute.
-- **Unit:** a contiguous run of blocks. Recompute can't be a single-block action: one pass reads all the weights, and it needs every earlier block present.
+- **Unit:** precision and placement are chosen per block. Recompute is chosen per contiguous run of blocks. Recompute can't be a single-block action: one pass reads all the weights, and it needs every earlier block present.
 - **Cost model:** calibrated per GPU from microbenchmarks. Each action has a fixed cost plus a cost that grows with run length, and offload also pays for the copy-out to CPU. Inputs are link bandwidth, recompute cost by position, and kernel cost by precision, plus an accuracy term from a damage table (KL to FP16, following Downshift).
 - **Split runs:** consider recomputing the head of a run while reloading its tail, since early tokens are the cheapest to recompute. The Stony Brook report argues for splitting.
 - **The map:** run length is the main axis, across GPU classes. Link speed is a second, controlled axis, because the 4090 and L4 share the same nominal PCIe Gen 4 link.
@@ -176,7 +177,7 @@ Assumes about 8–10 hours a week in spring. The windows from Jan 15 to May 21 t
 | Jan 15 – Jan 30 | 13–20 | Stage 0: small GPT in Qwen3 architecture; load Qwen3-0.6B; HF parity (10–15 h). Then the go/no-go gate on a 4090 and an L4 (3–5 h). Meet Singh; decide on Tunix; set up CS 4999 if applicable | Parity test passing; go/no-go decision recorded; mentor decision |
 | Jan 31 – Mar 15 | 50–65 | Stage 1 engine and benchmark harness; first numbers vs nano-vllm and vLLM on a 4090 (45–60 h). One upstream vLLM PR in February (5 h). Re-run the novelty check; read FlexKV | Engine at stated parity; PR open; novelty memo |
 | Mar 16 – Apr 5 | 26–31 | Stage 2 kernel: int4 format decision, int8, then int4; roofline % (20–25 h). Post 1 (6 h) | Kernel benchmark; post 1 live |
-| Apr 6 – May 11 | 45–50 | Stage 3: re-measure costs in the engine; policy; four baselines; multi-turn replay; accuracy table; flip map; cross-GPU calibration | Policy vs baselines; flip map |
+| Apr 6 – May 11 | 45–50 | Stage 3: re-measure costs in the engine; policy; four baselines; multi-turn replay; accuracy table; flip map, with the H100 point and the link-speed axis; cross-GPU calibration | Policy vs baselines; flip map |
 | May 12 – May 21 | 14 | Posts 2 and 3. Workshop draft only if a mentor is in and results hold | Posts 2–3; one-command benchmark |
 | Summer 2027 | ≤2/week | Internship first; answer issues; PR review continues | — |
 | Sep 1 – Oct 31 | 6–8/week | vLLM port (10–15 h) and plugin release; arXiv preprint; NeurIPS workshop submission; group paper if in a lab; CRA nomination with a faculty letter | Preprint; plugin; nomination |
@@ -202,7 +203,7 @@ Each stage runs through the loop above and has one or more named drills, so the 
 | 1 | Block manager, scheduler | Fuzz tests, trace replay, benchmark harness | (a) Plant a bug in the block manager. (b) List what could make the benchmark comparison unfair before accepting it | (a) The agent's tests fail with the bug and pass without it. (b) Every listed item is matched, or disclosed next to the result |
 | 2 | Kernel | Correctness fuzzing, microbenchmarks | Write the kernel yourself, get a fresh review, and accept or reject each finding with a reason | Every finding has a written decision, and the fuzz tests pass |
 | 3 | Cost model, policy, damage table | Sweep runner, plots | Set stop conditions, a spend limit and checks before any long sweep | A dry run stops itself at a deliberately low limit |
-| 4 | Policy port | Bench configs | Reproduce the upstream issue before asking an agent for a fix | The new test fails on upstream `main` and passes on the branch |
+| 4 | Upstream fix, policy port | Bench configs | Reproduce the upstream issue before asking an agent for a fix | The new test fails on upstream `main` and passes on the branch |
 
 ## Risks and open questions
 
