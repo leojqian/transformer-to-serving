@@ -50,37 +50,80 @@ Starting defaults; change them once real numbers come in.
 - **Bigram first** on character-level Tiny Shakespeare, against the existing `t2s.data` / `t2s.eval` contract: `model(x)` takes int64 `(B, T)` and returns logits `(B, T, vocab_size)`.
 - **Small GPT in the Qwen3/Llama architecture:** RoPE, grouped-query attention, RMSNorm, SwiGLU. Train briefly on the toy corpus to check the loop learns. No long runs, no custom tokenizer, no scaling studies.
 - **Load Qwen3-0.6B weights into the same code** and check greedy decoding against Hugging Face `transformers`. From then on, this file is the model the engine serves. Qwen3-1.7B (Apache-2.0, 28 layers, 8 KV heads, 32K context) is the second model for stage 3.
+- **Parity rule:** run in fp32 with CPU as the reference, then check MPS against CPU. In the validation's random-tensor test at these attention shapes, MPS fp32 matched CPU to under 1e-6 while fp16 was off by about 2e-3. PyTorch has an open report of wrong fp32 matmul on MPS ([#193487](https://github.com/pytorch/pytorch/issues/193487)).
+- **Porting traps:**
+  - Head dim is 128, not hidden size / heads. Qwen3-1.7B hides this bug.
+  - The q/k RMSNorm comes before RoPE.
+  - The embeddings are tied to the output head.
+  - Hugging Face defaults to `do_sample: true`, so turn sampling off.
+- **Dependency:** add `transformers` as a dev dependency during stage 0, for the parity test only.
 - **Rule:** write the model and training code yourself (`model.py`, `train.py`); agents build data, eval, tests and plumbing. Use nanoGPT and the HF implementation only to check your work, not to copy.
 - **Why a 10M model can't carry the research:** its KV cache is tiny and recompute is nearly free, so policy results need Qwen3-0.6B/1.7B.
+
+### Go/no-go gate: before stage 3, right after stage 0
+
+Spend 3–5 hours of Leo's time on standalone microbenchmarks before building toward the policy. Two unmeasured numbers decide whether it is worth building. On link time alone, reloading one block beats recomputing it on both a 4090 and an L4. The choice flips only when each reload also pays a fixed cost, and then at a different run length on each GPU.
+
+**Measure** (Qwen3-0.6B, RTX 4090 and L4, at least 3 repeats):
+
+- Fixed cost and time of reload and of recompute, by run length.
+- Accuracy damage of int4 and int8 KV: KL to FP16, and all 1,319 GSM8K test questions.
+
+**Decision rule** (fixed before running):
+
+- **Test A, costs.** Break-even length is the longest run from position 0 that is faster to recompute than to reload in FP16. Pass if it is at least 256 tokens on the 4090 **and** differs by at least 2× between the 4090 and the L4.
+- **Test B, accuracy.** Pass if int4 loses at most 3 GSM8K points against FP16. KL is reported but does not decide.
+
+| Result | Decision |
+| --- | --- |
+| A and B pass | **Go:** build stage 3 as written |
+| A passes, B fails, int8 loses at most 1 point | **Change:** use int8 wherever the plan says int4 |
+| A passes, B fails, int8 loses more than 1 point | **Stop** |
+| A fails, B passes | **Change:** build the policy, but make the map about precision and link speed, with the H100 as the second GPU |
+| A and B fail | **Stop** |
+
+**Stop** means no policy: publish the measured costs as a negative result and put the hours into the engine and kernel.
+
+Standalone reload costs are a best case, because a busy engine adds scheduling delay. Measure them again inside the engine at the start of stage 3.
 
 ### Stage 1: engine at parity
 
 - **Naive first:** a generation loop with a contiguous KV cache as the correctness baseline.
-- **Paged KV cache:** fixed blocks of 16 tokens, a per-request block table, a free-block list, and prefix caching (shared-prefix blocks with reference counts).
+- **Paged KV cache:** fixed-size blocks (16 tokens by default, configurable), a per-request block table, a free-block list, and prefix caching (shared-prefix blocks with reference counts).
 - **Scheduler:** continuous batching; admit only when enough free blocks exist; preempt the newest request and recompute it later when memory runs out (this is the "recompute" baseline for stage 3).
 - **Sampling:** greedy, temperature, top-p.
 - **Baselines:** nano-vllm and vLLM (pinned commit) on the same GPU and trace.
+- **What parity with nano-vllm means:** block size and sampling are matched. nano-vllm needs blocks in multiples of 256 and refuses greedy sampling, so both engines run 256-token blocks, the same near-greedy temperature and the same fixed output lengths. It has an offline API and no latency metrics, so our harness does the timing.
 - **Metrics:** p50/p99 TTFT, TPOT and ITL, throughput, goodput at a stated SLO, peak memory.
 
 ### Stage 2: mixed-precision paged decode kernel
 
-- Start from Triton's fused-attention tutorial, then write a decode-only kernel that reads K/V through the block table.
+- **Decide the int4 format first.** vLLM's int4 kernel rotates K, V and the query (Hadamard) before packing, so its int4 blocks can't simply be mixed with FP16 or int8 blocks in one attention call. Either pick an int4 format without the rotation, or handle rotated and plain blocks separately. In-place int8 → int4 demotion depends on the same choice.
+- **Start from vLLM's Triton int8 and int4 KV kernels** ([int4 source](https://github.com/vllm-project/vllm/blob/v0.35.0/vllm/v1/attention/ops/int4_per_token_head.py)), which already dequantize inside paged attention with one dtype per engine, and use them as baselines. Then write a decode-only kernel that reads K/V through the block table with a precision per block.
+- Triton has no macOS wheel, so this stage needs a Linux GPU box from day one. It has no int4 type either: store uint8 and unpack with shift and mask.
 - Each block carries a precision tag (FP16, int8, int4) with per-block scales; dequantization happens inside attention, so an int4 block reloaded from CPU is used directly without expanding it to FP16 first.
 - **Correctness:** fuzz against PyTorch `scaled_dot_product_attention` across batch sizes, context lengths and precision mixes; about 1e-2 tolerance in fp16.
 - **Benchmark:** sweep context 512 to 32K; report % of memory-bandwidth roofline. Triton trails state-of-the-art kernels, so the claim is "correct, fused, X% of roofline", never "fastest".
 
 ### Stage 3: five-action policy (the centerpiece)
 
-- **Actions per block:** keep FP16 on GPU; quantize in place to int8 or int4; offload to CPU as FP16 or int4; drop and recompute.
-- **Cost model:** calibrated per GPU from microbenchmarks (PCIe bandwidth, recompute cost by position, kernel cost by precision) plus an accuracy term from a per-layer damage table (KL to FP16, following Downshift).
-- **Baselines:** vLLM default preempt-and-recompute; vLLM native offload (LRU, ARC); LMCache; static FP8/INT8 KV; a Downshift-style quantize-only ladder; a TokenFlow/EfficientAgent-style online offload-vs-recompute rule; an offline ILP oracle as the upper bound. Reproduce the Stony Brook reload-vs-recompute crossing on our GPUs as the lossless special case of the map.
+- **Actions:** keep FP16 on GPU; quantize in place to int8 or int4; offload to CPU as FP16 or int4; drop and recompute.
+- **Unit:** a contiguous run of blocks. Recompute can't be a single-block action: one pass reads all the weights, and it needs every earlier block present.
+- **Cost model:** calibrated per GPU from microbenchmarks. Each action has a fixed cost plus a cost that grows with run length, and offload also pays for the copy-out to CPU. Inputs are link bandwidth, recompute cost by position, and kernel cost by precision, plus an accuracy term from a damage table (KL to FP16, following Downshift).
+- **Split runs:** consider recomputing the head of a run while reloading its tail, since early tokens are the cheapest to recompute. The Stony Brook report argues for splitting.
+- **The map:** run length is the main axis, across GPU classes. Link speed is a second, controlled axis, because the 4090 and L4 share the same nominal PCIe Gen 4 link.
+- **Baselines (four):** vLLM recompute; vLLM offload; a Downshift-style quantize-only ladder; an AdaptCache-style utility. Single-action modes of our own engine are compared too. Reproduce the Stony Brook reload-vs-recompute crossing on our GPUs as the lossless special case of the map.
 - **Key ablation:** calibrate on GPU A, deploy on GPU B.
 - **Stretch:** fan-out extension that weights shared-prefix blocks by reference count, so hot shared prefixes are never quantized.
 
 ### Stage 4: vLLM port and upstream PR
 
-- vLLM's plugin points (`CachePolicy`, `SecondaryTierManager`, `OffloadingSpec`, v0.35.0) load by module path with no fork, but they cover only the CPU tier, not in-place quantization or recompute. Port the cost-aware CPU-tier subset, possibly with an int4 host tier. Allotrope (on vLLM/SGLang) may supply the in-place quantization actions. Pin one vLLM version (the API changes often).
-- **Upstream ladder:** claim a `bench` or `[KV Offload]` beginner issue in February → a `[KV Offload]` bug → the policy itself. Expect slow review (about 21% of vLLM PRs merge, about a month to close).
+- **Spring: one upstream PR only.** The port waits until September.
+- **What a plugin can do:** vLLM's `CachePolicy`, `SecondaryTierManager` and `OffloadingSpec` (marked experimental) load by module path with no fork. A custom `OffloadingSpec` controls CPU-tier placement, and can choose a cut point: load the head of a prompt from CPU and recompute the tail.
+- **What it can't do:** quantize in place on the GPU, recompute arbitrary blocks, or recompute the head while loading the tail. The tail is the expensive part to recompute, so recompute may rarely win there.
+- **Port offload placement first,** then possibly an int4 host tier. That tier needs a custom worker and buffers, and must expand blocks to the engine's dtype on load. Allotrope (on vLLM/SGLang) may supply the in-place quantization actions.
+- **Version:** choose one vLLM version when the port starts, then pin it. v0.36.0 (Dec 25, 2026) already changed the offload base classes from v0.35.0.
+- **Upstream ladder:** pick a new `bench` or `[KV Offload]` beginner issue in February → a `[KV Offload]` bug → the policy itself. Of vLLM PRs opened in the past year, 42% have merged, or 59% of those decided. A first-timer's rate is probably lower.
 
 ## Benchmark protocol
 
