@@ -2,7 +2,7 @@
 
 ## Goal
 
-Train a small GPT-style transformer from scratch, then build the system that serves it: a paged KV cache, a custom Triton attention kernel, and quantized, tiered KV memory. The work has four stages (train, inference engine, Triton kernel, quantized and tiered KV), and each one ships a working, benchmarked result on its own. The full plan is in `docs/spec.md`.
+Answer one measured question: on a given GPU, should a KV-cache block stay in FP16, be quantized in place, be offloaded to CPU (FP16 or int4), or be dropped and recomputed? The work runs in stages 0–4: stage 0 writes a small GPT in the Qwen3 architecture and loads Qwen3-0.6B, stage 1 builds the serving engine, stage 2 the mixed-precision Triton kernel, stage 3 the cost model and policy, and stage 4 the vLLM work. A go/no-go gate after stage 0 decides whether the policy gets built. The full plan is in `docs/spec.md`.
 
 ## Layout
 
@@ -38,7 +38,7 @@ Start each session by reading `notes/CURRENT.md` and running these checks. If th
 
 ## Ownership
 
-- Leo writes `src/t2s/model.py` and `src/t2s/train.py`, and later the KV cache, scheduler and kernel. Agents never edit them, by any tool or shell command; they write tests against them. A hook in `.claude/settings.json` blocks Edit and Write on `model.py` and `train.py`.
+- Leo writes `src/t2s/model.py` and `src/t2s/train.py`, and later the KV cache, scheduler, kernel, cost model and policy. Agents never edit them, by any tool or shell command; they write tests against them. A hook in `.claude/settings.json` blocks Edit and Write on `model.py` and `train.py`.
 - `docs/spec.md` wins on any conflict.
 - Shared knowledge: `~/projects/knowledge/INDEX.md`. Read the relevant file before research or design work.
 
