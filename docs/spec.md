@@ -10,7 +10,7 @@ Source for this re-scope: the "Transformer to Serving standout rescope" research
 
 Full check: `docs/novelty.md` (Dec 31, 2026, corrected from the validation).
 
-**The claim:** one online decision, covering running requests, that chooses among in-place quantization, FP16 *or* int4 CPU offload, and recompute priced explicitly, under one cost model with an accuracy term; plus a measured map of how that choice changes across GPU classes. No work found does all of this. The pieces are not new on their own.
+**The claim:** one online decision, per block (per contiguous run for recompute) and covering running requests, that chooses among in-place quantization, FP16 *or* int4 CPU offload, and recompute priced explicitly, under one cost model with an accuracy term; plus a measured map of how that choice changes across GPU classes. No work found does all of this. The pieces are not new on their own.
 
 - **Closest prior work: AdaptCache** ([2509.00105](https://arxiv.org/pdf/2509.00105)) **and EvicPress** ([2512.14946](https://arxiv.org/pdf/2512.14946)). Both already choose compression and storage tier together from one utility with a quality term. AdaptCache lacks in-place GPU quantization, recompute as a costed action, and per-block choice. EvicPress tests only token dropping. A reviewer could call this project an AdaptCache extension, so cite it first and use an AdaptCache-style utility as a baseline.
 - **Downshift** ([2612.18060](https://arxiv.org/pdf/2612.18060), Dec 11, 2026) already does online, accuracy-calibrated in-place KV quantization (INT8 → INT4 → K4V2, damage as KL to BF16). Its host tier also holds INT4 pages, but at whatever precision they already had, not as a separate choice.
@@ -62,7 +62,7 @@ Starting defaults; change them once real numbers come in.
 
 ### Go/no-go gate: before stage 3, right after stage 0
 
-Spend 3–5 hours of Leo's time on standalone microbenchmarks before building toward the policy. Two unmeasured numbers decide whether it is worth building. On link time alone, reloading one block beats recomputing it on both a 4090 and an L4. The choice flips only when each reload also pays a fixed cost, and then at a different run length on each GPU.
+Spend 3–5 hours of Leo's time on standalone microbenchmarks before building toward the policy. Two unmeasured numbers decide whether it is worth building. `scripts/kv_budget.py` predicts that on link time alone, reloading one block beats recomputing it on both a 4090 and an L4. The choice flips only if each reload also pays a fixed cost, and then at a different run length on each GPU.
 
 **Measure** (Qwen3-0.6B, RTX 4090 and L4, at least 3 repeats):
 
