@@ -1,36 +1,43 @@
 # Transformer-to-Serving Project Plan
 
-Nov 8, 2026 · re-scoped Dec 31, 2026 · @Leo Qian
+Nov 8, 2026 · re-scoped Dec 31, 2026 · updated from the plan validation Jan 1, 2027 · @Leo Qian
 
-The project answers one measured question: **on a given GPU, should a KV-cache block stay in FP16, be quantized in place, be offloaded to CPU (FP16 or int4), or be dropped and recomputed?** Everything else exists to make that answer credible. A hand-written model becomes the engine's model file. The engine is the testbed, and a mixed-precision Triton kernel makes quantized blocks cheap to use. A five-action policy, measured on two GPU classes, is the centerpiece.
+The project answers one measured question: **on a given GPU, should a run of KV-cache blocks stay in FP16, be quantized in place, be offloaded to CPU (FP16 or int4), or be dropped and recomputed?** Everything else exists to make that answer credible. A hand-written model becomes the engine's model file. The engine is the testbed, and a mixed-precision Triton kernel makes quantized blocks cheap to use. A five-action policy, measured on two GPU classes, is the centerpiece.
 
-Source for this re-scope: the "Transformer to Serving standout rescope" research report (Dec 31, 2026). It builds on the "hiring signal" report from the day before.
+Source for this re-scope: the "Transformer to Serving standout rescope" research report (Dec 31, 2026). It builds on the "hiring signal" report from the day before. Corrected against an independent check, `notes/plan-validation.md`, which holds the sources and arithmetic for the figures below.
 
 ## What is and isn't new
 
-Full check: `docs/novelty.md` (about 20 systems, Dec 31, 2026).
+Full check: `docs/novelty.md` (Dec 31, 2026, corrected from the validation).
 
-- **Closest prior work: Downshift** (arXiv 2612.18060, Dec 11, 2026). It already does online, accuracy-calibrated in-place KV quantization (INT8 → INT4 → K4V2, damage as KL to BF16), with offload and recompute only as fallbacks. So "a cost model over int8/int4 with an accuracy term" is **not** new. Allotrope (2612.14202, Dec 2026) is the closest platform and names pairing precision with offload as its future work. Every write-up cites both.
-- **Unclaimed:** int4 CPU offload chosen per block alongside in-place quantization and recompute, with one cost model that includes an accuracy term.
-- **Narrowed:** the cross-GPU map. The lossless offload-vs-recompute flip across GPUs is already measured on six GPUs (Stony Brook, FSL-26-02), so the map is new only over the full action space with precision and accuracy, e.g. where int4 offload beats FP16 offload because PCIe is the bottleneck.
+**The claim:** one online decision, covering running requests, that chooses among in-place quantization, FP16 *or* int4 CPU offload, and recompute priced explicitly, under one cost model with an accuracy term; plus a measured map of how that choice changes across GPU classes. No work found does all of this. The pieces are not new on their own.
+
+- **Closest prior work: AdaptCache** ([2509.00105](https://arxiv.org/pdf/2509.00105)) **and EvicPress** ([2512.14946](https://arxiv.org/pdf/2512.14946)). Both already choose compression and storage tier together from one utility with a quality term. AdaptCache lacks in-place GPU quantization, recompute as a costed action, and per-block choice. EvicPress tests only token dropping. A reviewer could call this project an AdaptCache extension, so cite it first and use an AdaptCache-style utility as a baseline.
+- **Downshift** ([2612.18060](https://arxiv.org/pdf/2612.18060), Dec 11, 2026) already does online, accuracy-calibrated in-place KV quantization (INT8 → INT4 → K4V2, damage as KL to BF16). Its host tier also holds INT4 pages, but at whatever precision they already had, not as a separate choice.
+- **Allotrope** ([2612.14202](https://arxiv.org/pdf/2612.14202), Dec 2026) is the closest platform, and names pairing precision with offload as future work.
+- **The cross-GPU map:** the lossless offload-vs-recompute flip was measured on two GPUs and simulated on six (Stony Brook, [FSL-26-02](https://www.fsl.cs.stonybrook.edu/docs/llm/amir26kvcache-rpe.pdf)). A measured map with precision in the action space was not found. "The best action depends on hardware" is not new by itself, and that report names quantization's effect on the crossover as future work, so this piece could be scooped.
 - **Unclaimed stretch:** precision weighted by how many requests share a prefix.
-- **Still to check:** MonoKV (not found), two papers seen only as titles, SGLang HiCache and LMCache docs, non-arXiv venues.
+- **Still to check:** FlexKV ([IEEE, Aug 2026](https://doi.org/10.1109/ICACTE71042.2026.11809488)), which switches between normal, quantized and offload modes; only its abstract was readable. Get the full text through Cornell before making the claim. Google Scholar, OpenReview and the 2026 conference programs were not searched.
 - The hiring value doesn't depend on winning the novelty race. A clean, honest measurement study still shows the skills inference postings ask for.
 
 ## Stages
 
 | Stage | Hours (est.) | Leo writes | Agents build | Done when |
 | --- | --- | --- | --- | --- |
-| 0. Learning core: bigram → small GPT in Qwen3 architecture → load Qwen3-0.6B weights | 10–15 (hard cap) | Model, attention, sampling | Data loader, training-loop harness, HF parity test | Greedy decoding matches Hugging Face token for token on Qwen3-0.6B |
-| 1. Engine: KV cache, paged blocks, continuous batching, prefix caching | 30–35 | Block manager, scheduler | Trace replay, benchmark harness, CI | Within a stated % of nano-vllm and vLLM on the same GPU and trace |
-| 2. Mixed-precision paged decode kernel in Triton (FP16/int8/int4 per block, dequant fused) | 20–25 | Kernel | Correctness fuzzing, microbenchmarks | Matches PyTorch within tolerance; reported as % of memory-bandwidth roofline, compared with PyTorch and FlashInfer (no claim to beat FlashInfer) |
-| 3. Five-action policy with a calibrated cost model: keep / Q8 / Q4 / CPU-FP16 or CPU-Q4 / recompute | 35–45 | Cost model, policy, damage table | Microbenchmarks per GPU, sweep runner, plots | Beats single-action baselines on two GPU classes; decision-flip map published |
-| 4. vLLM port of the CPU-tier subset + upstream PR | 10–15 in spring | Policy port | Bench configs | One vLLM PR open in February; plugin released by September |
-| Write-ups (3 posts) | ~20 | All prose and analysis | Figures | Published worklog series |
+| 0. Learning core: bigram → small GPT in Qwen3 architecture → load Qwen3-0.6B weights | 10–15 (hard cap) | Model, attention, sampling | Data loader, training-loop harness, HF parity test | Greedy decoding matches Hugging Face token for token on Qwen3-0.6B (fp32, CPU as the reference) |
+| Go/no-go gate: standalone microbenchmarks | 3–5 | The decision | Microbenchmark scripts | The decision rule below is applied to measured numbers and the result is recorded |
+| 1. Engine: KV cache, paged blocks, continuous batching, prefix caching | 45–60 | Block manager, scheduler | Trace replay, benchmark harness, CI | Within a stated % of nano-vllm and vLLM on the same GPU and trace, with matched settings |
+| 2. Mixed-precision paged decode kernel in Triton (FP16/int8/int4 per block, dequant fused) | 20–25 | Kernel | Correctness fuzzing, microbenchmarks | Matches PyTorch within tolerance; reported as % of memory-bandwidth roofline, compared with PyTorch, FlashInfer and vLLM's Triton int8/int4 kernels (no claim to beat FlashInfer) |
+| 3. Five-action policy with a calibrated cost model: keep / Q8 / Q4 / CPU-FP16 or CPU-Q4 / recompute | 45–50 | Cost model, policy, damage table | Microbenchmarks per GPU, sweep runner, plots | Beats single-action baselines on two GPU classes; decision-flip map published |
+| 4. Upstream vLLM PR in spring; vLLM port of the CPU-tier subset in September | 5 in spring (port: 10–15 in September) | Policy port | Bench configs | One vLLM PR open in February; plugin released by September |
+| Write-ups (3 posts) | 20 | All prose and analysis | Figures | Published worklog series |
+| **Total before summer** | **148–180** | | | |
 
-**Cut:** speculative decoding. Revisit only as "speculative decoding × tiered KV", which a survey names as unmeasured.
+Jan 15 to May 21 at 8–10 hours a week gives about 145–180 hours, so the plan fits only because the first cut below is already taken. The high end leaves no slack.
 
-**Cut order if hours run short** (fixed now): vLLM port (defer to September) → fan-out extension → second GPU class → int4 (keep int8) → kernel tuning (keep a correct fused kernel). Stage 0 never grows past 15 hours.
+**Cut:** speculative decoding. Revisit only as "speculative decoding × *distributed* KV", which a survey ([2607.02574](https://arxiv.org/pdf/2607.02574)) names as a design gap.
+
+**Cut order if hours run short** (fixed now): vLLM port (already deferred to September) → shared-prefix extension → H100 point → kernel tuning (keep a correct fused kernel) → int4 (keep int8) → second GPU class. This order protects the measured study. Stage 0 never grows past 15 hours.
 
 **Never cut:** the vLLM/nano-vllm baseline, the repeated-run benchmark protocol, and the write-ups.
 
