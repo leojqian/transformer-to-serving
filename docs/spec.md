@@ -17,7 +17,7 @@ Full check: `docs/novelty.md` (Dec 31, 2026, corrected from the validation).
 - **Allotrope** ([2612.14202](https://arxiv.org/pdf/2612.14202), Dec 2026) is the closest platform, and names pairing precision with offload as future work.
 - **The cross-GPU map:** the lossless offload-vs-recompute flip was measured on two GPUs and simulated on six (Stony Brook, [FSL-26-02](https://www.fsl.cs.stonybrook.edu/docs/llm/amir26kvcache-rpe.pdf)). A measured map with precision in the action space was not found. "The best action depends on hardware" is not new by itself, and that report names quantization's effect on the crossover as future work, so this piece could be scooped.
 - **Unclaimed stretch:** precision weighted by how many requests share a prefix.
-- **Still to check:** FlexKV ([IEEE, Aug 2026](https://doi.org/10.1109/ICACTE71042.2026.11809488)), which switches between normal, quantized and offload modes; only its abstract was readable. Get the full text through Cornell before making the claim. Google Scholar, OpenReview and the 2026 conference programs were not searched.
+- **Still to check:** FlexKV ([IEEE, Aug 2026](https://doi.org/10.1109/ICACTE71042.2026.11809488)), which switches between normal, quantized and offload modes; only its abstract was readable. Get the full text through Cornell before making the claim. Google Scholar, OpenReview and the 2026 conference programs were not searched in the validation.
 - The hiring value doesn't depend on winning the novelty race. A clean, honest measurement study still shows the skills inference postings ask for.
 
 ## Stages

@@ -67,4 +67,4 @@ That this combination is open is an inference from the papers below, not somethi
 | LMCache | Lossy `fp8` and `turboquant` formats for second-level storage, set statically; CPU memory holds raw KV ([source](https://github.com/LMCache/LMCache/tree/ce3cbb09cd90d328358a16e581b0dbcf22453c2d/docs/source/mp)) |
 | **FlexKV: still open** | [IEEE, Aug 2026](https://doi.org/10.1109/ICACTE71042.2026.11809488): switches between normal, quantized and offload modes. Only the abstract was readable. Get the full text through Cornell before claiming piece 1 |
 
-**Not searched:** Google Scholar, OpenReview, and a pass through the 2026 conference programs.
+**Not searched in the validation:** Google Scholar, OpenReview, and a pass through the 2026 conference programs.
