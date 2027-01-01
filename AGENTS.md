@@ -15,7 +15,6 @@ Train a small GPT-style transformer from scratch, then build the system that ser
 | `docs/design/` | One short design doc per stage component, written before code |
 | `docs/tasks/` | Task specs |
 | `notes/CURRENT.md` | Where things stand and the next step |
-| `notes/throughput-log.md` | One row per task: time spent and defects |
 | `notes/learning/` | Learning notes |
 | `results/runs.tsv` | One line per experiment run |
 

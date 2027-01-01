@@ -1,5 +1,7 @@
 # Throughput log
 
+Stopped January 1, 2027; kept as history. Don't add rows.
+
 One row per task. It tracks whether the setup is improving: more first-try passes, fewer corrections, no defects found after merge.
 
 | Date | Task | Passed first try? | Corrections I gave | Defects caught in review | Defects found later | Rule added |
