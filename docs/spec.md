@@ -129,8 +129,8 @@ Standalone reload costs are a best case, because a busy engine adds scheduling d
 
 Strict enough that reviewers can't pick it apart.
 
-- Pin vLLM commit, driver, CUDA version; record PCIe generation and width (`nvidia-smi -q`) on every box.
-- Replay multi-turn or agentic traces with prefix reuse (SemiAnalysis Weka trace through AIPerf, or synthetic multi-turn chat). Add a **no-reuse ShareGPT control** to show where the policy can't help.
+- Pin vLLM commit, driver, CUDA version; record PCIe generation and width (`nvidia-smi -q`) on every box, under load, because the values can drop when the GPU is idle.
+- **Primary workload:** synthetic multi-turn chat with prefix reuse, at contexts up to 32K. The SemiAnalysis Weka trace is dropped: its median request is 88.8K tokens, and it holds hashes rather than text. Add a **no-reuse ShareGPT control** to show where the policy can't help.
 - Sweep concurrency past the point where GPU KV memory runs out.
 - Reset caches between runs (repeated runs hit the prefix cache and inflate throughput).
 - At least 3 repeats with confidence intervals.
@@ -146,16 +146,16 @@ Strict enough that reviewers can't pick it apart.
 
 ## Compute and budget
 
-About **$150–350 for the whole spring** (estimate). Modal's free $30 a month covers part of it.
+About **$150–350 for the whole spring** (estimate), including the H100 hours. Modal's free $30 a month covers part of it.
 
 | Where | Used for |
 | --- | --- |
 | Mac (PyTorch MPS) | Stage 0; engine and policy logic; unit tests |
-| RTX 4090 (Vast.ai about $0.43/hr, Runpod about $0.89/hr) | Development GPU for stages 1–3 |
-| L4 or A100 (Runpod/Modal about $0.69–0.74/hr for L4; Vast.ai about $0.65/hr for A100) | Second GPU class for the decision-flip map |
-| H100 (a few hours) | Reproducing headline numbers on the models vLLM's blogs use |
+| RTX 4090 (Vast.ai about $0.43/hr, Runpod about $0.89/hr) | Development GPU for stages 1–3; half of the base pair for the gate and the map |
+| L4 (Runpod/Modal about $0.69–0.74/hr) | The other half of the base pair |
+| H100 (about 15 hours at $2.69–4.39/hr, so $40–66) | Third point on the map, with a faster link and far more compute; headline numbers on the models vLLM's blogs use |
 
-Avoid Kaggle and Colab for this: vLLM dropped V100 support and T4 support is unconfirmed. Ask Cornell or a host lab for GPU access before renting.
+Avoid Kaggle and Colab for this: vLLM dropped V100 support, and T4 is supported but slow. Ask Cornell or a host lab for GPU access before renting.
 
 ## Reading list
 
@@ -163,23 +163,23 @@ One paragraph per paper: the problem, what it assumes, one open question.
 
 - **Stage 0:** "Attention Is All You Need"; the GPT-2 paper; RoFormer (RoPE); GQA (Ainslie et al.); the Qwen3 technical report; nanoGPT and "Let's build GPT" as a check.
 - **Stage 1:** vLLM / PagedAttention (SOSP 2023); Orca (OSDI 2022); Sarathi-Serve (OSDI 2024); the nano-vllm and Mini-SGLang code.
-- **Stage 2:** FlashAttention and FlashAttention-2; KIVI; the Triton tutorials (matmul, fused attention).
-- **Stage 3:** Downshift (2612.18060); Allotrope (2612.14202); TokenFlow (EuroSys '26); the Stony Brook KV-cache report (FSL-26-02); KVTuner (ICML 2025); EfficientAgent (2609.33762); InferCept; Penelope (2611.00391); ARKV (2603.08727); TierKV (2609.21172); SpeCache; CacheGen; survey 2607.08057 (open problem C5, cited as motivation only); Singh's Aqua.
+- **Stage 2:** FlashAttention and FlashAttention-2; KIVI; the Triton tutorials (matmul, fused attention); vLLM's Triton int8/int4 KV kernels.
+- **Stage 3:** AdaptCache (2509.00105); EvicPress (2512.14946); Downshift (2612.18060); Allotrope (2612.14202); TokenFlow (EuroSys '26); the Stony Brook KV-cache report (FSL-26-02); KVTuner (ICML 2025); EfficientAgent (2609.33762); InferCept; Penelope (2611.00391); ARKV (2603.08727); TierKV (2609.21172); SpeCache; CacheGen; survey 2607.08057 (open problem C5, cited as motivation only); Singh's Aqua.
 
 ## Timeline
 
-Assumes about 8–10 hours a week in spring; the plan totals about 130–160 hours before summer. It fits at 8–10 hours a week and fails at 5–6, which is why the cut order above is fixed.
+Assumes about 8–10 hours a week in spring. The windows from Jan 15 to May 21 total **148–180 hours**, the same as the stage table. That fits the 145–180 hours available with the vLLM port deferred, and fails at 5–6 hours a week, which is why the cut order above is fixed.
 
 | Window | Hours | Work | Exit artifact |
 | --- | --- | --- | --- |
 | Dec 31 – Jan 14 | ~0–3 | Meta AI-native coding round comes first. Bigram only as a short break. Email Prof. Singh to book a late-January meeting | Interview done; meeting booked |
-| Jan 15 – ~Jan 25 | 12–18 | Stage 0: small GPT in Qwen3 architecture; load Qwen3-0.6B; HF parity. Meet Singh; decide on Tunix; set up CS 4999 if applicable | Parity test passing; mentor decision |
-| Late Jan – Feb 28 | 35–40 | Stage 1 engine and benchmark harness; first numbers vs nano-vllm and vLLM on a 4090. Claim a vLLM beginner issue. Literature check of the eight unread papers | Engine at stated parity; PR open; novelty memo |
-| March | 30–35 | Stage 2 kernel (int8, then int4); roofline %. Post 1 | Kernel benchmark; post 1 live |
-| April | 35–40 | Stage 3: microbenchmarks on two GPU classes; policy; baselines; agentic trace replay; accuracy table | Policy vs baselines; first flip map |
-| May 1 – ~May 21 | 20–25 | Ablations (cross-GPU calibration), negative regime. Posts 2 and 3. Workshop draft only if a mentor is in and results hold | Posts 2–3; one-command benchmark |
+| Jan 15 – Jan 30 | 13–20 | Stage 0: small GPT in Qwen3 architecture; load Qwen3-0.6B; HF parity (10–15 h). Then the go/no-go gate on a 4090 and an L4 (3–5 h). Meet Singh; decide on Tunix; set up CS 4999 if applicable | Parity test passing; go/no-go decision recorded; mentor decision |
+| Jan 31 – Mar 15 | 50–65 | Stage 1 engine and benchmark harness; first numbers vs nano-vllm and vLLM on a 4090 (45–60 h). One upstream vLLM PR in February (5 h). Re-run the novelty check; read FlexKV | Engine at stated parity; PR open; novelty memo |
+| Mar 16 – Apr 5 | 26–31 | Stage 2 kernel: int4 format decision, int8, then int4; roofline % (20–25 h). Post 1 (6 h) | Kernel benchmark; post 1 live |
+| Apr 6 – May 11 | 45–50 | Stage 3: re-measure costs in the engine; policy; four baselines; multi-turn replay; accuracy table; flip map; cross-GPU calibration | Policy vs baselines; flip map |
+| May 12 – May 21 | 14 | Posts 2 and 3. Workshop draft only if a mentor is in and results hold | Posts 2–3; one-command benchmark |
 | Summer 2027 | ≤2/week | Internship first; answer issues; PR review continues | — |
-| Sep 1 – Oct 31 | 6–8/week | vLLM plugin release; arXiv preprint; NeurIPS workshop submission; group paper if in a lab; CRA nomination with a faculty letter | Preprint; plugin; nomination |
+| Sep 1 – Oct 31 | 6–8/week | vLLM port (10–15 h) and plugin release; arXiv preprint; NeurIPS workshop submission; group paper if in a lab; CRA nomination with a faculty letter | Preprint; plugin; nomination |
 
 These are targets, not deadlines. If a mentor collaboration starts, its deadlines replace the post schedule rather than adding to it.
 
@@ -191,12 +191,27 @@ Leo writes the hard parts; agents handle everything around them. The model, atte
 - **Ownership:** a hook blocks agents from editing `model.py` and `train.py`; extend it to the scheduler, kernel and policy files as they appear.
 - **Experiment log:** one line per run with date, config, hardware, result and what was learned. It is the source for the posts.
 
+### How each stage is built
+
+Each stage runs through the loop above and has one or more named drills, so the work also builds AI-native skills.
+
+| Stage | Leo writes | Agents build | Drill | Check that proves it |
+| --- | --- | --- | --- | --- |
+| 0 | Model, training loop, weight loading | HF parity test | Write the parity criteria before any code exists | The test passes for Hugging Face against itself, and fails when one weight is changed |
+| Gate | The go/no-go decision | Microbenchmark scripts | Split the microbenchmarks across agents, then re-derive one number by hand | The hand-derived number is within 10% of the script's |
+| 1 | Block manager, scheduler | Fuzz tests, trace replay, benchmark harness | (a) Plant a bug in the block manager. (b) List what could make the benchmark comparison unfair before accepting it | (a) The agent's tests fail with the bug and pass without it. (b) Every listed item is matched, or disclosed next to the result |
+| 2 | Kernel | Correctness fuzzing, microbenchmarks | Write the kernel yourself, get a fresh review, and accept or reject each finding with a reason | Every finding has a written decision, and the fuzz tests pass |
+| 3 | Cost model, policy, damage table | Sweep runner, plots | Set stop conditions, a spend limit and checks before any long sweep | A dry run stops itself at a deliberately low limit |
+| 4 | Policy port | Bench configs | Reproduce the upstream issue before asking an agent for a fix | The new test fails on upstream `main` and passes on the branch |
+
 ## Risks and open questions
 
 | Risk | What to do |
 | --- | --- |
-| The space is closing fast (Downshift and Allotrope both appeared in Dec 2026; Allotrope names offload as its next step) | Re-run the novelty check in February (`docs/novelty.md`); post early; arXiv preprint as the defense against being scooped |
-| Small models may not show the effect | Use 32K contexts and high concurrency to create memory pressure; report the negative regime honestly |
+| The space is closing fast (Downshift and Allotrope both appeared in Dec 2026; Allotrope names offload, and the Stony Brook report names quantization, as future work) | Re-run the novelty check in February (`docs/novelty.md`); post early; arXiv preprint as the defense against being scooped |
+| The fixed cost per reload is unmeasured, and it decides whether recompute ever wins | Measure it at the gate, before building the policy; re-measure in the engine |
+| int4 KV may damage small models badly | Measure GSM8K and KL at the gate; fall back to int8 by the decision rule |
+| The effect may not appear in every regime | Memory pressure itself is easy: a 24 GB card fills at about 5 requests of 32K tokens in FP16 on Qwen3-0.6B. Report the no-reuse control and any negative result honestly |
 | Spring classes and the summer internship cut hours | Follow the fixed cut order; never cut the baseline, protocol or write-ups |
 | vLLM API churn breaks the port | Pin one vLLM version |
 | Agents end up writing the hard parts | Ownership hook; each post's "how this was built" section shows which decisions were Leo's |
