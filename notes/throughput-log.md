@@ -1,3 +1,5 @@
+Per-task log, stopped Jan 1, 2027; kept as history
+
 # Throughput log
 
 One row per task. It tracks whether the setup is improving: more first-try passes, fewer corrections, no defects found after merge.
