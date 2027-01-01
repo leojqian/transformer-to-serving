@@ -15,7 +15,7 @@ Full check: `docs/novelty.md` (Dec 31, 2026, corrected from the validation).
 - **Closest prior work: AdaptCache** ([2509.00105](https://arxiv.org/pdf/2509.00105)) **and EvicPress** ([2512.14946](https://arxiv.org/pdf/2512.14946)). Both already choose compression and storage tier together from one utility with a quality term. AdaptCache lacks in-place GPU quantization, recompute as a costed action, and per-block choice. EvicPress tests only token dropping. A reviewer could call this project an AdaptCache extension, so cite it first and use an AdaptCache-style utility as a baseline.
 - **Downshift** ([2612.18060](https://arxiv.org/pdf/2612.18060), Dec 11, 2026) already does online, accuracy-calibrated in-place KV quantization (INT8 → INT4 → K4V2, damage as KL to BF16). Its host tier also holds INT4 pages, but at whatever precision they already had, not as a separate choice.
 - **Allotrope** ([2612.14202](https://arxiv.org/pdf/2612.14202), Dec 2026) is the closest platform, and names pairing precision with offload as future work.
-- **The cross-GPU map:** the lossless offload-vs-recompute flip was measured on two GPUs and simulated on six (Stony Brook, [FSL-26-02](https://www.fsl.cs.stonybrook.edu/docs/llm/amir26kvcache-rpe.pdf)). A measured map with precision in the action space was not found. "The best action depends on hardware" is not new by itself, and that report names quantization's effect on the crossover as future work, so this piece could be scooped.
+- **The cross-GPU map:** the lossless offload-vs-recompute flip was measured on two GPUs and simulated on six (Stony Brook, [FSL-26-02](https://www.fsl.cs.stonybrook.edu/docs/llm/amir26kvcache-rpe.pdf)). ReKV ([2611.08770](https://arxiv.org/pdf/2611.08770)) already shows a precision-aware flip with link speed, and Pareto Atlas ([2609.17863](https://arxiv.org/pdf/2609.17863)) shows the accuracy-aware winner changing across GPUs for whole-engine settings. A measured map over all of these actions was not found. "The best action depends on hardware" is not new by itself, and that report names quantization's effect on the crossover as future work, so this piece could be scooped.
 - **Unclaimed stretch:** precision weighted by how many requests share a prefix.
 - **Still to check:** FlexKV ([IEEE, Aug 2026](https://doi.org/10.1109/ICACTE71042.2026.11809488)), which switches between normal, quantized and offload modes; only its abstract was readable. Get the full text through Cornell before making the claim. Google Scholar, OpenReview and the 2026 conference programs were not searched in the validation.
 - The hiring value doesn't depend on winning the novelty race. A clean, honest measurement study still shows the skills inference postings ask for.
@@ -29,7 +29,7 @@ Full check: `docs/novelty.md` (Dec 31, 2026, corrected from the validation).
 | 1. Engine: KV cache, paged blocks, continuous batching, prefix caching | 45–60 | Block manager, scheduler | Trace replay, benchmark harness, CI | Within a stated % of nano-vllm and vLLM on the same GPU and trace, with matched settings |
 | 2. Mixed-precision paged decode kernel in Triton (FP16/int8/int4 per block, dequant fused) | 20–25 | Kernel | Correctness fuzzing, microbenchmarks | Matches PyTorch within tolerance; reported as % of memory-bandwidth roofline, compared with PyTorch, FlashInfer and vLLM's Triton int8/int4 kernels (no claim to beat FlashInfer) |
 | 3. Five-action policy with a calibrated cost model: keep / Q8 / Q4 / CPU-FP16 or CPU-Q4 / recompute | 45–50 | Cost model, policy, damage table | Microbenchmarks per GPU, sweep runner, plots | Beats single-action baselines on two GPU classes; decision-flip map published |
-| 4. Upstream vLLM PR in spring; vLLM port of the CPU-tier subset in September | 5 in spring (port: 10–15 in September) | Upstream fix, policy port | Bench configs | One vLLM PR open in February; plugin released by September |
+| 4. Upstream vLLM PR in spring; vLLM port of the CPU-tier subset in September | 5 in spring (port: 10–15 in September) | Upstream fix, policy port | Bench configs | One vLLM PR open in February; plugin released by the end of October |
 | Write-ups (3 posts) | 20 | All prose and analysis | Figures | Published worklog series |
 | **Total before summer** | **148–180** | | | |
 
@@ -66,14 +66,14 @@ Spend 3–5 hours of Leo's time on standalone microbenchmarks before building to
 
 **Measure** (Qwen3-0.6B):
 
-- Fixed cost and time of reload and of recompute, by run length, on an RTX 4090 and an L4, with at least 3 repeats.
+- Fixed cost and time of reload and of recompute, by run length, on an RTX 4090 and an L4, with at least 3 repeats. Time the copy-out to CPU too, and report break-even with and without it.
 - Accuracy damage of int4 and int8 KV: KL to FP16, and accuracy on all 1,319 GSM8K test questions. Use the same prompts and greedy decoding for every format, compare question by question with FP16, and report a confidence interval.
 - Test the int4 formats stage 2 will choose between, with and without rotation, and record which ones pass. If stage 2 ends up with a different format, run Test B again on it.
 
 **Decision rule** (fixed before running):
 
-- **Test A, costs.** Break-even length is the longest run from position 0 that is faster to recompute than to reload in FP16. Pass if it is at least 256 tokens on the 4090 **and** differs by at least 2× between the 4090 and the L4.
-- **Test B, accuracy.** Pass if at least one int4 format loses at most 3 GSM8K points against FP16. KL is reported but does not decide.
+- **Test A, costs.** Break-even length is the longest run from position 0 that is faster to recompute than to reload in FP16, not counting the copy-out. Pass if it is at least 256 tokens on the 4090 **and** differs by at least 2× between the 4090 and the L4.
+- **Test B, accuracy.** Pass if at least one int4 format loses at most 3 GSM8K points against FP16. The measured loss decides, here and for int8 below; the confidence interval and KL are reported next to it.
 
 | Result | Decision |
 | --- | --- |
@@ -165,7 +165,7 @@ One paragraph per paper: the problem, what it assumes, one open question.
 - **Stage 0:** "Attention Is All You Need"; the GPT-2 paper; RoFormer (RoPE); GQA (Ainslie et al.); the Qwen3 technical report; nanoGPT and "Let's build GPT" as a check.
 - **Stage 1:** vLLM / PagedAttention (SOSP 2023); Orca (OSDI 2022); Sarathi-Serve (OSDI 2024); the nano-vllm and Mini-SGLang code.
 - **Stage 2:** FlashAttention and FlashAttention-2; KIVI; the Triton tutorials (matmul, fused attention); vLLM's Triton int8/int4 KV kernels.
-- **Stage 3:** AdaptCache (2509.00105); EvicPress (2512.14946); Downshift (2612.18060); Allotrope (2612.14202); TokenFlow (EuroSys '26); the Stony Brook KV-cache report (FSL-26-02); KVTuner (ICML 2025); EfficientAgent (2609.33762); InferCept; Penelope (2611.00391); ARKV (2603.08727); TierKV (2609.21172); SpeCache; CacheGen; survey 2607.08057 (open problem C5, cited as motivation only); Singh's Aqua.
+- **Stage 3:** AdaptCache (2509.00105); EvicPress (2512.14946); ReKV (2611.08770); Pareto Atlas (2609.17863); Downshift (2612.18060); Allotrope (2612.14202); TokenFlow (EuroSys '26); the Stony Brook KV-cache report (FSL-26-02); KVTuner (ICML 2025); EfficientAgent (2609.33762); InferCept; Penelope (2611.00391); ARKV (2603.08727); TierKV (2609.21172); SpeCache; CacheGen; survey 2607.08057 (open problem C5, cited as motivation only); Singh's Aqua.
 
 ## Timeline
 
@@ -198,7 +198,7 @@ Each stage runs through the loop above and has one or more named drills, so the 
 
 | Stage | Leo writes | Agents build | Drill | Check that proves it |
 | --- | --- | --- | --- | --- |
-| 0 | Model, training loop, weight loading | HF parity test | Write the parity criteria before any code exists | The test passes for Hugging Face against itself, and fails when one weight is changed |
+| 0 | Model, training loop, weight loading | HF parity test | Write the parity criteria before any code exists | The test passes for Hugging Face against itself, and fails when one weight tensor is zeroed. It compares logits within a stated fp32 tolerance as well as tokens |
 | Gate | The go/no-go decision | Microbenchmark scripts | Split the microbenchmarks across agents, then re-derive one number by hand | The hand-derived number is within 10% of the script's |
 | 1 | Block manager, scheduler | Fuzz tests, trace replay, benchmark harness | (a) Plant a bug in the block manager. (b) List what could make the benchmark comparison unfair before accepting it | (a) The agent's tests fail with the bug and pass without it. (b) Every listed item is matched, or disclosed next to the result |
 | 2 | Kernel | Correctness fuzzing, microbenchmarks | Write the kernel yourself, get a fresh review, and accept or reject each finding with a reason | Every finding has a written decision, and the fuzz tests pass |
@@ -211,6 +211,7 @@ Each stage runs through the loop above and has one or more named drills, so the 
 | --- | --- |
 | The space is closing fast (Downshift and Allotrope both appeared in Dec 2026; Allotrope names offload, and the Stony Brook report names quantization, as future work) | Re-run the novelty check in February (`docs/novelty.md`); post early; arXiv preprint as the defense against being scooped |
 | The fixed cost per reload is unmeasured, and it decides whether recompute ever wins | Measure it at the gate, before building the policy; re-measure in the engine |
+| Stages 2 and 3 may overrun: mixing int4 per block is likely to, and stage 3's 45–50 h is an estimate for four baselines (the validation expected 60–80 h with all of them) | Follow the fixed cut order; don't add baselines |
 | int4 KV may damage small models badly | Measure GSM8K and KL at the gate; fall back to int8 by the decision rule |
 | The effect may not appear in every regime | Memory pressure itself is easy: a 24 GB card fills at about 5 requests of 32K tokens in FP16 on Qwen3-0.6B. Report the no-reuse control and any negative result honestly |
 | Spring classes and the summer internship cut hours | Follow the fixed cut order; never cut the baseline, protocol or write-ups |
