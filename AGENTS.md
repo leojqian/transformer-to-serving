@@ -15,7 +15,7 @@ Answer one measured question: on a given GPU, should a KV-cache block stay in FP
 | `docs/design/` | One short design doc per stage component, written before code |
 | `docs/tasks/` | Task specs |
 | `notes/CURRENT.md` | Where things stand and the next step |
-| `notes/throughput-log.md` | One row per task: time spent and defects |
+| `notes/throughput-log.md` | Per-task log, stopped Jan 1, 2027; kept as history |
 | `notes/learning/` | Learning notes |
 | `results/runs.tsv` | One line per experiment run |
 
