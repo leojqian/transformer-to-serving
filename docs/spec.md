@@ -189,7 +189,7 @@ These are targets, not deadlines. If a mentor collaboration starts, its deadline
 Leo writes the hard parts; agents handle everything around them. The model, attention math, scheduler, kernel, cost model and policy stay his. Tests, benchmarks, harnesses, plumbing and review go to agents. The AI-native loop (spec → plan → agent build → fresh review → close-out) runs every task; see `AGENTS.md` and `docs/tasks/`.
 
 - **Specs:** one per task in `docs/tasks/NN-<name>.md`; every acceptance criterion names the command that checks it.
-- **Ownership:** a hook blocks agents from editing `model.py` and `train.py`; extend it to the scheduler, kernel and policy files as they appear.
+- **Ownership:** agents never edit `model.py`, `train.py`, or the scheduler, kernel and policy files as they appear. The rule is in `AGENTS.md`.
 - **Experiment log:** one line per run with date, config, hardware, result and what was learned. It is the source for the posts.
 
 ### How each stage is built
@@ -216,7 +216,7 @@ Each stage runs through the loop above and has one or more named drills, so the 
 | The effect may not appear in every regime | Memory pressure itself is easy: a 24 GB card fills at about 5 requests of 32K tokens in FP16 on Qwen3-0.6B. Report the no-reuse control and any negative result honestly |
 | Spring classes and the summer internship cut hours | Follow the fixed cut order; never cut the baseline, protocol or write-ups |
 | vLLM API churn breaks the port | Pin one vLLM version |
-| Agents end up writing the hard parts | Ownership hook; each post's "how this was built" section shows which decisions were Leo's |
+| Agents end up writing the hard parts | Ownership rule in `AGENTS.md`; each post's "how this was built" section shows which decisions were Leo's |
 
 **Open questions:**
 
