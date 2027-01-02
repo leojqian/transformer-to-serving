@@ -186,10 +186,10 @@ These are targets, not deadlines. If a mentor collaboration starts, its deadline
 
 ## Workflow
 
-Leo writes the hard parts; agents handle everything around them. The model, attention math, scheduler, kernel, cost model and policy stay his. Tests, benchmarks, harnesses, plumbing and review go to agents. The AI-native loop (spec → plan → agent build → fresh review → close-out) runs every task; see `AGENTS.md` and `docs/tasks/`.
+By default Leo writes the hard parts and agents handle everything around them. The model, attention math, scheduler, kernel, cost model and policy are his, and he can hand any of them to an agent. Tests, benchmarks, harnesses, plumbing and review go to agents. The AI-native loop (spec → plan → agent build → fresh review → close-out) runs every task; see `AGENTS.md` and `docs/tasks/`.
 
 - **Specs:** one per task in `docs/tasks/NN-<name>.md`; every acceptance criterion names the command that checks it.
-- **Ownership:** agents never edit `model.py`, `train.py`, or the scheduler, kernel and policy files as they appear. The rule is in `AGENTS.md`.
+- **Ownership:** agents edit `model.py`, `train.py`, and the scheduler, kernel and policy files only when Leo asks, and the PR says who wrote what. The rule is in `AGENTS.md`.
 - **Experiment log:** one line per run with date, config, hardware, result and what was learned. It is the source for the posts.
 
 ### How each stage is built

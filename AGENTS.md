@@ -38,7 +38,7 @@ Start each session by reading `notes/CURRENT.md` and running these checks. If th
 
 ## Ownership
 
-- Leo writes `src/t2s/model.py` and `src/t2s/train.py`, and later the KV cache, scheduler, kernel, cost model and policy. Agents never edit them, by any tool or shell command; they write tests against them.
+- By default Leo writes `src/t2s/model.py` and `src/t2s/train.py`, and later the KV cache, scheduler, kernel, cost model and policy. Agents write or edit them when Leo asks, and the PR says who wrote what.
 - `docs/spec.md` wins on any conflict.
 - Shared knowledge: `~/projects/knowledge/INDEX.md`. Read the relevant file before research or design work.
 
