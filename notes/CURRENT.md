@@ -12,4 +12,6 @@
 
 **No guide yet** for stage 0 or later. The stage 0 guide goes in `ai-native-engineering/tracks/C-ml-systems/` and is needed by Jan 15.
 
-**Next step:** Rep 2: a spec for the model tests (`docs/tasks/02-model-tests.md`, logits-only contract), then an agent writes the tests from it. Leo can write the spec or have an agent draft it. The model has no pytest tests until then. The Meta round on Jan 14 comes first; stage 0 proper starts Jan 15.
+**Model tests (task 02, Rep 2):** `tests/test_model.py` checks `forward` and `generate`, and caught all 12 planted bugs. The small GPT should pass the same tests: change the `model` fixture and its import. `train.py` has no tests; running it is the check.
+
+**Next step:** stage 0, from Jan 15: the small GPT in the Qwen3 architecture, starting with its spec and the stage 0 guide. The Meta round on Jan 14 comes first.
